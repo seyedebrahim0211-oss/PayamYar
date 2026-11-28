@@ -278,7 +278,7 @@ object SmsCore {
                         p.getString("row:$active", null)?.let { row ->
                             runCatching {
                                 c.contentResolver.update(Uri.parse(row),
-                                    ContentValues().apply { put("status", Telephony.Sms.STATUS_NONE) },
+                                    ContentValues().apply { put("status", Telephony.TextBasedSmsColumns.STATUS_NONE) },
                                     null, null)
                             }
                         }
@@ -577,7 +577,7 @@ object SmsCore {
                 values.put("type", 2); values.put("status", if (next == "delivered") 0 else if (next == "delivery_failed") 64 else 32)
             }
             else if (!delivered && next == "send_unconfirmed" && acks.size == count) {
-                values.put("status", Telephony.Sms.STATUS_NONE)
+                values.put("status", Telephony.TextBasedSmsColumns.STATUS_NONE)
             }
             if (values.size() > 0) runCatching {
                 c.contentResolver.update(Uri.parse(row), values, null, null)
