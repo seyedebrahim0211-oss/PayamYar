@@ -190,9 +190,12 @@ open class MainActivity : FlutterFragmentActivity() {
                     val permissions = mutableListOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
                         Manifest.permission.RECEIVE_SMS, Manifest.permission.RECEIVE_MMS,
                         Manifest.permission.RECEIVE_WAP_PUSH, Manifest.permission.READ_PHONE_STATE)
-                    if (call.argument<Boolean>("optional") == true) {
+                    val optional = call.argument<Boolean>("optional") == true
+                    if (optional || call.argument<Boolean>("contacts") == true) {
                         permissions.add(Manifest.permission.READ_CONTACTS)
-                        if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    if (optional && Build.VERSION.SDK_INT >= 33) {
+                        permissions.add(Manifest.permission.POST_NOTIFICATIONS)
                     }
                     val missing = permissions.filter { !has(it) }
                     if (missing.isEmpty()) result.success(permissionMap())

@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../contacts/contacts_data.dart';
-import '../design/bidi.dart';
 import '../sms_bridge.dart';
 
 /// Local-only lookup, batched so even a long conversation queries the Android
@@ -118,7 +117,7 @@ Future<void> showContactActionCard(BuildContext context, String raw,
                 Text(known, maxLines: 2, overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19,
                     color: scheme.onPrimaryContainer)),
-              BidiText(number, textDirection: TextDirection.ltr, maxLines: 1,
+              Text(number, textDirection: TextDirection.ltr, maxLines: 1,
                 overflow: TextOverflow.ellipsis, style: TextStyle(
                   color: scheme.onPrimaryContainer, fontSize: known.isEmpty ? 19 : 14)),
             ])),

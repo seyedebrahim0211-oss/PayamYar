@@ -238,7 +238,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     setState(() => openingContacts = true);
     try {
       if (!store.permissions.contacts) {
-        final updated = await store.requestPermissions();
+        final updated = await store.requestPermissions(contacts: true);
         if (!updated.contacts) {
           store.onNotice?.call('برای انتخاب مخاطبان، مجوز دفترچه تلفن را در تنظیمات برنامه فعال کنید.');
           return;

@@ -46,9 +46,9 @@ class SmsBridge {
   }
 
   /// Shows the Android permission dialog and completes with the state after the user answers.
-  static Future<SmsPermissionState> request({bool optional = false}) async {
+  static Future<SmsPermissionState> request({bool optional = false, bool contacts = false}) async {
     if (!supported) return const SmsPermissionState(canRead: false, canSend: false);
-    final raw = await _channel.invokeMapMethod<String, bool>('requestPermissions', {'optional': optional}) ?? {};
+    final raw = await _channel.invokeMapMethod<String, bool>('requestPermissions', {'optional': optional, 'contacts': contacts}) ?? {};
     return SmsPermissionState.fromMap(raw);
   }
 
