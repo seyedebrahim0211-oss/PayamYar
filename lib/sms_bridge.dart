@@ -46,9 +46,9 @@ class SmsBridge {
   }
 
   /// Shows the Android permission dialog and completes with the state after the user answers.
-  static Future<SmsPermissionState> request() async {
+  static Future<SmsPermissionState> request({bool optional = false}) async {
     if (!supported) return const SmsPermissionState(canRead: false, canSend: false);
-    final raw = await _channel.invokeMapMethod<String, bool>('requestPermissions') ?? {};
+    final raw = await _channel.invokeMapMethod<String, bool>('requestPermissions', {'optional': optional}) ?? {};
     return SmsPermissionState.fromMap(raw);
   }
 
@@ -164,6 +164,8 @@ class SmsBridge {
   static Future<String?> pickContact() => _channel.invokeMethod<String>('pickContact');
   /// Opens Android's "default SMS app" dialog; true when PayamYar was chosen.
   static Future<bool> requestDefault() async => await _channel.invokeMethod<bool>('requestDefault') ?? false;
+  static Future<bool> openDefaultSmsSettings() async =>
+      await _channel.invokeMethod<bool>('openDefaultSmsSettings') ?? false;
   static Future<void> openAppSettings() => _channel.invokeMethod<bool>('openAppSettings');
   static Future<void> calendarDraft(String title, DateTime? start) =>
       _channel.invokeMethod<void>('calendarDraft', {'title': title, 'start': start?.millisecondsSinceEpoch});

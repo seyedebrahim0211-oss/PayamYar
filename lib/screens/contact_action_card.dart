@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../contacts/contacts_data.dart';
+import '../design/bidi.dart';
 import '../sms_bridge.dart';
 
 /// Local-only lookup, batched so even a long conversation queries the Android
@@ -91,38 +92,44 @@ Future<void> showContactActionCard(BuildContext context, String raw,
     backgroundColor: scheme.surface,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26))),
-    builder: (sheet) => Padding(
-      padding: EdgeInsets.fromLTRB(18, 8, 18, MediaQuery.viewInsetsOf(sheet).bottom + 24),
+    builder: (sheet) => SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(18, 8, 18,
+        MediaQuery.paddingOf(sheet).bottom + MediaQuery.viewInsetsOf(sheet).bottom + 20),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
-            gradient: const LinearGradient(colors: [
-              Color(0xFF087F81), Color(0xFF07585F),
+            gradient: LinearGradient(colors: [
+              scheme.primaryContainer, scheme.secondaryContainer,
             ], begin: Alignment.topRight, end: Alignment.bottomLeft),
-            borderRadius: BorderRadius.circular(22)),
+            border: Border.all(color: scheme.outlineVariant),
+            borderRadius: BorderRadius.circular(24)),
           child: Row(children: [
             CircleAvatar(
-              radius: 28, backgroundColor: const Color(0x33FFFFFF),
-              child: Icon(known.isEmpty ? Icons.person_outline_rounded : Icons.person_rounded,
-                color: Colors.white, size: 30)),
-            const SizedBox(width: 12),
+              radius: 28, backgroundColor: scheme.primary, foregroundColor: scheme.onPrimary,
+              child: known.isEmpty
+                  ? const Icon(Icons.person_outline_rounded, size: 28)
+                  : Text(String.fromCharCode(known.runes.first),
+                      style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800))),
+            const SizedBox(width: 14),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(known.isEmpty ? number : known, maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w800,
-                  fontSize: 19, color: Colors.white)),
               if (known.isNotEmpty)
-                Text(number, textDirection: TextDirection.ltr,
-                  style: const TextStyle(color: Color(0xFFE5F3EE), fontSize: 13)),
+                Text(known, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 19,
+                    color: scheme.onPrimaryContainer)),
+              BidiText(number, textDirection: TextDirection.ltr, maxLines: 1,
+                overflow: TextOverflow.ellipsis, style: TextStyle(
+                  color: scheme.onPrimaryContainer, fontSize: known.isEmpty ? 19 : 14)),
             ])),
-            const Icon(Icons.contact_phone_rounded, color: Colors.white70),
           ]),
         ),
         const SizedBox(height: 16),
-        Row(children: [
-          Expanded(child: _ContactButton(
+        LayoutBuilder(builder: (context, constraints) {
+          final stacked = MediaQuery.textScalerOf(sheet).scale(14) > constraints.maxWidth / 16;
+          final width = stacked ? constraints.maxWidth : (constraints.maxWidth - 16) / 3;
+          return Wrap(spacing: 8, runSpacing: 8, children: [
+          SizedBox(width: width, child: _ContactButton(
             icon: Icons.sms_rounded, text: 'پیام',
             onTap: () {
               Navigator.pop(sheet);
@@ -132,21 +139,20 @@ Future<void> showContactActionCard(BuildContext context, String raw,
                 launchUrl(Uri(scheme: 'sms', path: number));
               }
             })),
-          const SizedBox(width: 8),
-          Expanded(child: _ContactButton(
+          SizedBox(width: width, child: _ContactButton(
             icon: Icons.call_rounded, text: 'تماس',
             onTap: () {
               Navigator.pop(sheet);
               launchUrl(Uri(scheme: 'tel', path: number));
             })),
-          const SizedBox(width: 8),
-          Expanded(child: _ContactButton(
+          SizedBox(width: width, child: _ContactButton(
             icon: Icons.badge_outlined, text: 'اطلاعات',
             onTap: () {
               Navigator.pop(sheet);
               _showContactDetails(context, number, known);
             })),
-        ]),
+          ]);
+        }),
         const SizedBox(height: 14),
         ListTile(
           tileColor: scheme.surfaceContainerLow,

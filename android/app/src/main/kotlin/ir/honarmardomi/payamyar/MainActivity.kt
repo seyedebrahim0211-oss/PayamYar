@@ -183,16 +183,27 @@ open class MainActivity : FlutterFragmentActivity() {
                         return@setMethodCallHandler
                     }
                     // Completes after the user answers the Android dialog, with the new permission state.
-                    permissionResult?.success(permissionMap())
-                    permissionResult = null
+                    if (permissionResult != null || defaultResult != null) {
+                        result.success(permissionMap())
+                        return@setMethodCallHandler
+                    }
                     val permissions = mutableListOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
-                        Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CONTACTS)
-                    if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+                        Manifest.permission.RECEIVE_SMS, Manifest.permission.RECEIVE_MMS,
+                        Manifest.permission.RECEIVE_WAP_PUSH, Manifest.permission.READ_PHONE_STATE)
+                    if (call.argument<Boolean>("optional") == true) {
+                        permissions.add(Manifest.permission.READ_CONTACTS)
+                        if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
                     val missing = permissions.filter { !has(it) }
                     if (missing.isEmpty()) result.success(permissionMap())
                     else {
                         permissionResult = result
-                        ActivityCompat.requestPermissions(this, missing.toTypedArray(), 2104)
+                        try {
+                            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 2104)
+                        } catch (_: RuntimeException) {
+                            permissionResult = null
+                            result.success(permissionMap())
+                        }
                     }
                 }
                 "requestDefault" -> requestDefault(result)
@@ -371,8 +382,12 @@ open class MainActivity : FlutterFragmentActivity() {
                     val url = call.argument<String>("url").orEmpty()
                     if (!AppUpdater.canInstall(this)) {
                         // Android asks once: "allow installing apps from PayamYar".
-                        try { AppUpdater.openInstallPermission(this) } catch (_: Exception) { }
-                        result.success("needs_permission")
+                        try {
+                            AppUpdater.openInstallPermission(this)
+                            result.success("needs_permission")
+                        } catch (_: Exception) {
+                            result.error("UPDATE", "تنظیمات نصب در این دستگاه در دسترس نیست.", null)
+                        }
                     } else Thread {
                         try {
                             val size = call.argument<Number>("size")?.toLong() ?: 0L
@@ -394,6 +409,12 @@ open class MainActivity : FlutterFragmentActivity() {
                         }
                     }.start()
                 }
+                "openDefaultSmsSettings" -> {
+                    val opened = runCatching {
+                        startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                    }.isSuccess
+                    result.success(opened)
+                }
                 "openAppSettings" -> {
                     try {
                         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
@@ -408,7 +429,8 @@ open class MainActivity : FlutterFragmentActivity() {
                 }
                 "takeComposeIntent" -> {
                     val data = intent
-                    val address = data.data?.schemeSpecificPart?.substringBefore('?').orEmpty()
+                    val address = data.data?.takeIf { it.scheme in setOf("sms", "smsto", "mms", "mmsto") }
+                        ?.schemeSpecificPart?.substringBefore('?')?.take(80).orEmpty()
                     val open = data.getStringExtra("open_address")
                         ?.takeIf { java.security.MessageDigest.isEqual(
                             data.getStringExtra("open_token").orEmpty().toByteArray(),
@@ -502,8 +524,10 @@ open class MainActivity : FlutterFragmentActivity() {
     /** Opens Android's official "default SMS app" dialog and completes with whether PayamYar was chosen. */
     private fun requestDefault(result: MethodChannel.Result) {
         if (SmsCore.isDefault(this)) { result.success(true); return }
-        defaultResult?.success(false)
-        defaultResult = null
+        if (defaultResult != null || permissionResult != null) {
+            result.success(false)
+            return
+        }
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 val role = getSystemService(RoleManager::class.java)
@@ -524,7 +548,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private fun permissionMap(): Map<String, Boolean> {
         val smsRole = SmsCore.isDefault(this)
         return mapOf("read" to (smsRole && has(Manifest.permission.READ_SMS)),
-            "send" to (smsRole && has(Manifest.permission.SEND_SMS)),
+            "send" to (smsRole && has(Manifest.permission.SEND_SMS) && has(Manifest.permission.READ_PHONE_STATE)),
             "contacts" to has(Manifest.permission.READ_CONTACTS), "default" to smsRole)
     }
 
@@ -671,8 +695,10 @@ open class MainActivity : FlutterFragmentActivity() {
             contactResult = null
             try {
                 var number: String? = null
-                if (resultCode == android.app.Activity.RESULT_OK && data?.data != null) {
-                    contentResolver.query(data.data!!, arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use {
+                val contactUri = data?.data
+                if (resultCode == android.app.Activity.RESULT_OK && contactUri?.scheme == "content" &&
+                    contactUri.authority == ContactsContract.AUTHORITY) {
+                    contentResolver.query(contactUri, arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use {
                         if (it.moveToFirst()) number = it.getString(0)
                     }
                 }

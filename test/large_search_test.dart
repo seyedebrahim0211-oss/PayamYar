@@ -20,4 +20,17 @@ void main() {
       Stopwatch()..start(), () => false);
     expect(result, [rows.last]);
   });
+
+  test('direction filters constrain matches after Persian digit normalization', () async {
+    final incoming = MessageRecord(sender: '09121234567',
+      body: 'کد ۱۲۳۴۵', date: DateTime(2026));
+    final outgoing = MessageRecord(sender: '09121234567',
+      body: 'کد ۱۲۳۴۵', date: DateTime(2026), outgoing: true);
+    final tokens = MessageSearch.terms('کد 12345');
+    final rows = [incoming, outgoing];
+    expect(await MessageSearch.scan(rows, tokens, Stopwatch()..start(),
+      () => false, outgoing: true), [outgoing]);
+    expect(await MessageSearch.scan(rows, tokens, Stopwatch()..start(),
+      () => false, outgoing: false), [incoming]);
+  });
 }

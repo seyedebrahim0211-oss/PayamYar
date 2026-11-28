@@ -799,7 +799,7 @@ class PrivacySettingsPage extends StatelessWidget {
             SettingsTile(icon: Icons.lock_open_rounded, color: scheme.primary, title: 'دسترسی‌های برنامه',
               subtitle: store.permissions.contacts ? 'پیامک، مخاطبان و اعلان' : 'دسترسی مخاطبان داده نشده؛ نام‌ها نمایش داده نمی‌شوند',
               onTap: () async {
-                final state = await store.requestPermissions();
+                final state = await store.requestPermissions(optional: true);
                 if (state.canRead && state.contacts) {
                   store.onNotice?.call('همه دسترسی‌ها فعال است.');
                 } else {

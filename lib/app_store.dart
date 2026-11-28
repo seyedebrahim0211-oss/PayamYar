@@ -245,13 +245,14 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<SmsPermissionState> requestPermissions() async {
+  Future<SmsPermissionState> requestPermissions({bool optional = false}) async {
     // Restricted SMS permissions are only appropriate when the app is the default handler.
     if (!permissions.isDefault) {
       await checkPermissions();
       if (!permissions.isDefault) return permissions;
     }
-    permissions = await SmsBridge.request();
+    await SmsBridge.request(optional: optional);
+    await checkPermissions();
     if (permissions.isDefault && permissions.canRead && messages.isEmpty) unawaited(loadAll());
     notifyListeners();
     return permissions;

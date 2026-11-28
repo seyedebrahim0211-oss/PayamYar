@@ -271,6 +271,7 @@ class _GroupConversationScreenState extends State<GroupConversationScreen> {
         ? (record!.type == 5 ? 'ارسال نشد' : 'تحویل ناموفق')
         : entry.incoming ? 'پیام خصوصی دریافتی'
         : entry.privateMessage ? 'پیام خصوصی ارسالی'
+        : record?.sendUnconfirmed == true ? 'ارسال تأیید نشد'
         : record?.type == 4 || record?.type == 6 || inQueue ? 'در صف ارسال'
         : record?.delivery == 0 ? 'تحویل تأیید شد'
         : entry.confirmed ? 'ثبت‌شده در پیامک‌های گوشی'

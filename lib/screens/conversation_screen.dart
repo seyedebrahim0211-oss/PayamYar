@@ -90,6 +90,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   bool _searchVisible = false;
   String _searchQuery = '';
   int _matchIndex = 0;
+  int? _initialMatchId;
   final _wallKey = GlobalKey();
   int _searchGeneration = 0;
   int _searchRevision = -1;
@@ -113,7 +114,17 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       final rows = store.conversationFor(widget.address)?.messages ?? const <MessageRecord>[];
       final hits = await MessageSearch.scan(rows, tokens, Stopwatch()..start(), cancelled);
       if (cancelled()) return;
-      setState(() { _matches = hits; _matchSet = hits.toSet(); _searching = false; });
+      setState(() {
+        _matches = hits;
+        _matchSet = hits.toSet();
+        _searching = false;
+        final requestedId = _initialMatchId;
+        if (requestedId != null) {
+          final index = hits.indexWhere((message) => message.id == requestedId);
+          if (index >= 0) _matchIndex = index;
+          _initialMatchId = null;
+        }
+      });
       _scrollToMatch();
     });
   }
@@ -135,6 +146,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     if (input.text.isEmpty) unawaited(_restoreDraft());
     _chatChanges = Listenable.merge([store, settings, ChatPersonalizations.instance]);
     unawaited(ChatPersonalizations.instance.load());
+    _initialMatchId = widget.initialMessageId;
     _searchQuery = widget.initialSearch;
     _searchVisible = _searchQuery.trim().isNotEmpty;
     _searchController.text = _searchQuery;
@@ -435,6 +447,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   }
 
   void _changeSearch(String value) {
+    _initialMatchId = null;
     setState(() {
       _searchQuery = value;
       _matchIndex = 0;
@@ -629,9 +642,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 FramedChatImage(personal.wallpaperPath!, personal.wallFrame),
                 ColoredBox(color: scheme.surface.withValues(alpha: scheme.brightness == Brightness.dark ? .52 : .40)),
               ],
-              CustomPaint(
-              painter: personal.wallpaperPath == null ? look.pattern : null,
-              child: Column(children: [
+              if (personal.wallpaperPath == null && look.pattern != null && !settings.reduceEffects)
+                RepaintBoundary(child: CustomPaint(painter: look.pattern, isComplex: true)),
+              Column(children: [
                 if (_searchVisible)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
@@ -787,7 +800,6 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                     child: Text('این فرستنده پاسخ پیامکی دریافت نمی‌کند.', textAlign: TextAlign.center,
                       style: TextStyle(color: scheme.onSurfaceVariant))))),
               ]),
-            ),
             ]),
           ),
         );
@@ -900,6 +912,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     if (m.outgoing) {
       if (m.type == 5) {
         status = 'ارسال نشد'; icon = Icons.error_outline_rounded;
+      } else if (m.sendUnconfirmed) {
+        status = 'ارسال تأیید نشد'; icon = Icons.help_outline_rounded;
       } else if (m.type == 4 || m.type == 6) {
         final waiting = DateTime.now().difference(m.date).inSeconds >= 25;
         status = waiting ? 'در انتظار تأیید شبکه' : 'در حال ارسال';
@@ -1234,19 +1248,17 @@ class _Bubble extends StatelessWidget {
                 ),
               if (trailing != null) Padding(padding: const EdgeInsets.only(top: 6), child: trailing),
               const SizedBox(height: 3),
-              Row(mainAxisSize: MainAxisSize.min, children: [
+              Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
                 if (pinned) Padding(padding: const EdgeInsetsDirectional.only(end: 4),
                   child: Icon(Icons.push_pin_rounded, size: 12, color: fg.withValues(alpha: .7))),
                 if (time.isNotEmpty)
                   Text(time, style: TextStyle(color: fg.withValues(alpha: .7), fontSize: 11)),
                 if (status != null) ...[
-                  if (time.isNotEmpty) const SizedBox(width: 6),
                   if (statusIcon != null)
                     Icon(statusIcon, size: 14,
                         // آبی روشن قبلی روی حباب فیروزه‌ای در حالت تاریک کنتراست کافی
                         // نداشت؛ طلایی برند در هر دو حالت خوانا است.
                         color: delivered ? SColor.gold : fg.withValues(alpha: .75)),
-                  const SizedBox(width: 3),
                   Text(status!, style: TextStyle(color: fg.withValues(alpha: .75), fontSize: 11)),
                 ],
               ]),
