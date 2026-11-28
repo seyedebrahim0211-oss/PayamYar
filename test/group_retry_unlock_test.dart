@@ -8,6 +8,8 @@ import 'package:payamyar/screens/message_interactions.dart';
 import 'package:payamyar/security/app_lock.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'inline_message_test_support.dart';
+
 void main() {
   testWidgets('PIN submits once on the final digit', (tester) async {
     tester.view.physicalSize = const Size(430, 850);
@@ -62,9 +64,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text(card));
+    await tester.tapAt(inlineMessagePosition(tester, card));
     await tester.pump();
-    await tester.tap(find.text(iban));
+    await tester.tapAt(inlineMessagePosition(tester, iban));
     await tester.pumpAndSettle();
     expect(copied, ['6037991122223333', 'IR123456789012345678901234']);
   });

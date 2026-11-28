@@ -182,7 +182,7 @@ class _InteractiveMessageTextState extends State<InteractiveMessageText> {
                 : () => widget.onPhoneMessage!(phoneKey(value)),
           );
         } else {
-          _copyNumber(raw);
+          _copyNumber(compact);
         }
       };
       final highlight = searchHighlight(value, query);
