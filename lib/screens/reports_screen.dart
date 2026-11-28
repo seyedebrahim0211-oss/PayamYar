@@ -7,6 +7,7 @@ import '../csv_util.dart';
 import '../finance_logic.dart';
 import '../jalali.dart';
 import '../message_logic.dart';
+import '../message_search.dart';
 import '../report_logic.dart';
 import '../sms_bridge.dart';
 import 'birthdays_screen.dart';
@@ -35,13 +36,13 @@ class ReportsScreen extends StatefulWidget {
 class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserver {
   late final _changes = Listenable.merge([store, widget.settings]);
   ReportPeriod period = ReportPeriod.month;
-  bool allTransactions = false;
   bool revealFinancialAmounts = false;
   // Financial grouping is immutable for a report revision; do not re-sort banks
   // each time an SMS progress event or the UI visibility toggle rebuilds the page.
   int _bankCacheRevision = -1;
   Map<String, List<AccountBalance>> _bankCache = {};
   List<String> _bankOrder = const [];
+  DateTime? _oldestBalance;
 
   void _cacheBanks(ReportData report) {
     if (_bankCacheRevision == report.revision) return;
@@ -49,9 +50,12 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     for (final balance in report.data.balances) {
       (groups[balance.bank] ??= <AccountBalance>[]).add(balance);
     }
-    final order = groups.keys.toList()
-      ..sort((a, b) => FinanceLogic.totalBalance(groups[b]!)
-          .compareTo(FinanceLogic.totalBalance(groups[a]!)));
+    final totals = groups.map((bank, balances) =>
+      MapEntry(bank, FinanceLogic.totalBalance(balances)));
+    final order = totals.keys.toList()..sort((a, b) => totals[b]!.compareTo(totals[a]!));
+    _oldestBalance = report.data.balances
+        .map((balance) => balance.updatedAt)
+        .fold<DateTime?>(null, (oldest, date) => oldest == null || date.isBefore(oldest) ? date : oldest);
     _bankCache = groups;
     _bankOrder = order;
     _bankCacheRevision = report.revision;
@@ -157,6 +161,8 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         final scheme = Theme.of(context).colorScheme;
         final data = store.report.data;
         final p = data.periods[period];
+        final bankPeak = p?.banks.fold<int>(0, (peak, bank) =>
+          math.max(peak, math.max(bank.deposits, bank.withdrawals))) ?? 0;
         _cacheBanks(store.report);
         final byBank = _bankCache;
         final banks = _bankOrder;
@@ -191,7 +197,6 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               selected: {period},
               onSelectionChanged: (v) => setState(() {
                 period = v.first;
-                allTransactions = false;
               }),
             ),
             const SizedBox(height: 8),
@@ -212,7 +217,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               total: _money(data.totalBalance),
               accounts: data.balances.length,
               banks: banks.length,
-              oldest: data.balances.isEmpty ? null : data.balances.map((b) => b.updatedAt).reduce((a, b) => a.isBefore(b) ? a : b),
+              oldest: _oldestBalance,
             ),
             const SizedBox(height: 12),
             if (p == null)
@@ -284,7 +289,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                   icon: Icons.account_balance_rounded,
                   child: Column(children: [
                     for (final b in p.banks.take(8))
-                      _BankFlowRow(flow: b, peak: p.banks.map((x) => math.max(x.deposits, x.withdrawals)).reduce(math.max), money: _money),
+                      _BankFlowRow(flow: b, peak: bankPeak, money: _money),
                   ]),
                 ),
                 const SizedBox(height: 12),
@@ -297,26 +302,15 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     label: const Text('اکسل'),
                   ),
                   child: Column(children: [
-                    for (final e in p.transactions.take(allTransactions ? 200 : 6))
-                      ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: CircleAvatar(
-                          radius: 17,
-                          backgroundColor: (e.kind == FinanceKind.deposit ? _green : scheme.error).withValues(alpha: .12),
-                          child: Icon(e.kind == FinanceKind.deposit ? Icons.south_west_rounded : Icons.north_east_rounded,
-                              size: 17, color: e.kind == FinanceKind.deposit ? _green : scheme.error),
-                        ),
-                        title: Text(FinanceLogic.bankOf(e.sender, '')),
-                        subtitle: Text(Jalali.short(e.date)),
-                        trailing: Text('${e.kind == FinanceKind.deposit ? '+' : '−'} ${_money(e.amountTomans)}',
-                            style: TextStyle(fontWeight: FontWeight.w800,
-                                color: e.kind == FinanceKind.deposit ? _green : scheme.error)),
-                      ),
-                    if (p.transactions.length > 6)
-                      TextButton(
-                        onPressed: () => setState(() => allTransactions = !allTransactions),
-                        child: Text(allTransactions ? 'نمایش کمتر' : 'همه ${Jalali.digits(p.transactions.length)} تراکنش'),
+                    for (final entry in p.transactions.take(6))
+                      _TransactionTile(entry: entry, amount: _money(entry.amountTomans)),
+                    if (p.transactions.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => _TransactionSearch(transactions: p.transactions),
+                        )),
+                        icon: const Icon(Icons.search_rounded),
+                        label: Text('جست‌وجو در ${Jalali.digits(p.transactions.length)} تراکنش'),
                       ),
                   ]),
                 ),
@@ -477,6 +471,94 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
           ]),
         );
       },
+    );
+  }
+}
+
+class _TransactionSearch extends StatefulWidget {
+  final List<FinanceEntry> transactions;
+  const _TransactionSearch({required this.transactions});
+
+  @override
+  State<_TransactionSearch> createState() => _TransactionSearchState();
+}
+
+class _TransactionSearchState extends State<_TransactionSearch> {
+  late final _index = [
+    for (final entry in widget.transactions)
+      (entry, MessageSearch.normalize(
+        '${FinanceLogic.bankOf(entry.sender, '')} ${entry.sender} ${Jalali.short(entry.date)}',
+      )),
+  ];
+  String _query = '';
+  FinanceKind? _kind;
+
+  @override
+  Widget build(BuildContext context) {
+    final terms = MessageSearch.terms(_query);
+    final rows = [
+      for (final (entry, text) in _index)
+        if ((_kind == null || entry.kind == _kind) &&
+            (terms.isEmpty || MessageSearch.containsTerms(text, terms))) entry,
+    ];
+    return Scaffold(
+      appBar: AppBar(title: const Text('جست‌وجوی تراکنش‌ها')),
+      body: SafeArea(child: Column(children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: TextField(
+            onChanged: (value) => setState(() => _query = value),
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search_rounded),
+              labelText: 'بانک، فرستنده یا تاریخ شمسی',
+            ),
+          ),
+        ),
+        Wrap(spacing: 8, children: [
+          for (final (kind, label) in const <(FinanceKind?, String)>[
+            (null, 'همه'), (FinanceKind.deposit, 'واریز'), (FinanceKind.withdrawal, 'برداشت'),
+          ])
+            ChoiceChip(
+              label: Text(label),
+              selected: _kind == kind,
+              onSelected: (_) => setState(() => _kind = kind),
+            ),
+        ]),
+        Expanded(child: rows.isEmpty
+            ? const Center(child: Text('تراکنشی پیدا نشد'))
+            : ListView.builder(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: rows.length,
+                itemBuilder: (_, index) => _TransactionTile(
+                  entry: rows[index], amount: '••••••',
+                ),
+              )),
+      ])),
+    );
+  }
+}
+
+class _TransactionTile extends StatelessWidget {
+  final FinanceEntry entry;
+  final String amount;
+  const _TransactionTile({required this.entry, required this.amount});
+
+  @override
+  Widget build(BuildContext context) {
+    final deposit = entry.kind == FinanceKind.deposit;
+    final color = deposit ? _green : Theme.of(context).colorScheme.error;
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: CircleAvatar(
+        radius: 17, backgroundColor: color.withValues(alpha: .12),
+        child: Icon(deposit ? Icons.south_west_rounded : Icons.north_east_rounded,
+          size: 17, color: color),
+      ),
+      title: Text(FinanceLogic.bankOf(entry.sender, '')),
+      subtitle: Text(Jalali.short(entry.date)),
+      trailing: Text('${deposit ? '+' : '−'} $amount',
+        style: TextStyle(color: color, fontWeight: FontWeight.w800)),
     );
   }
 }

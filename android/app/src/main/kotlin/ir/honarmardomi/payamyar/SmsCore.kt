@@ -136,7 +136,7 @@ object SmsCore {
         val item = JSONObject().put("to", to).put("body", body).put("sim", subscriptionId)
             .put("due", System.currentTimeMillis() + delayMs).put("scheduled", delayMs > 10000)
         if (groupTime != null) item.put("groupTime", groupTime)
-        val grouped = group && delayMs <= 10000
+        val grouped = group
         if (grouped && prefs(c).all.keys.none { it.startsWith("group:") } &&
             prefs(c).getString("bulk.active", null) == null) {
             prefs(c).edit().putInt("bulk.issuesTotal", 0).putInt("bulk.issueStreak", 0)
@@ -274,6 +274,15 @@ object SmsCore {
                 } else {
                     val outcome = BulkQueuePolicy.afterTimeout(old)
                     if (outcome != old) check(p.edit().putString("status:$active", outcome).commit())
+                    if (outcome == "send_unconfirmed" && isDefault(c)) {
+                        p.getString("row:$active", null)?.let { row ->
+                            runCatching {
+                                c.contentResolver.update(Uri.parse(row),
+                                    ContentValues().apply { put("status", Telephony.TextBasedSmsColumns.STATUS_NONE) },
+                                    null, null)
+                            }
+                        }
+                    }
                     // A missing acknowledgement is NOT proof of failure; do
                     // not retry this attempted message or call it delivered.
                     bulkReceipt(c, active, outcome)
@@ -338,6 +347,8 @@ object SmsCore {
         scheduleGroup(c, now + BULK_ACK_TIMEOUT_MS)
         dispatch(c, id)
         val state = status(c, id)
+        // Dispatch can fail locally before any modem callbacks exist. Modem
+        // failures release the gate through receipt only after all parts settle.
         if (BulkQueuePolicy.isSettled(state)) bulkReceipt(c, id, state)
     }
 
@@ -399,14 +410,15 @@ object SmsCore {
             s == "queue_unreadable" || (s == "send_unconfirmed" && now - age(id) > 24L * 60 * 60 * 1000)
         val finished = all.entries.filter { it.key.startsWith("status:") }
             .map { it.key.removePrefix("status:") to ((it.value as? String) ?: "") }
-            .filter { (id, s) -> !all.containsKey("queue:$id") && terminal(id, s) }
+            .filter { (id, s) -> all["bulk.active"] != id &&
+                !all.containsKey("queue:$id") && terminal(id, s) }
             .map { it.first }
             .sortedBy { age(it) } // oldest first, not HashMap order
         if (finished.size <= keep) return
         val edit = p.edit()
         finished.take(finished.size - keep).forEach { id ->
             listOf("status:$id", "row:$id", "notified:$id", "acks:$id:true", "acks:$id:false",
-                "ok:$id:true", "ok:$id:false", "t:$id").forEach { edit.remove(it) }
+                "ok:$id:true", "ok:$id:false", "parts:$id", "t:$id").forEach { edit.remove(it) }
         }
         edit.apply()
     }
@@ -484,14 +496,15 @@ object SmsCore {
                 put("thread_id", Telephony.Threads.getOrCreateThreadId(c, item.getString("to")))
             })
             check(row != null) { "ذخیره پیام ممکن نشد." }
-            prefs(c).edit().putString("row:$id", row.toString()).commit()
+            check(parts.isNotEmpty() && parts.size <= 255) { "تعداد بخش‌های پیامک نامعتبر است." }
+            check(prefs(c).edit().putString("row:$id", row.toString())
+                .putInt("parts:$id", parts.size).commit())
             fun callbacks(delivered: Boolean) = ArrayList(parts.indices.map { part ->
                 PendingIntent.getBroadcast(c, 0, Intent(c, SendStatusReceiver::class.java)
                     .setData(Uri.parse("payamyar:status/$id/$delivered/$part"))
                     .putExtra("id", id).putExtra("part", part).putExtra("parts", parts.size).putExtra("delivered", delivered),
                     PendingIntent.FLAG_UPDATE_CURRENT or (if (delivered && Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else if (delivered) 0 else PendingIntent.FLAG_IMMUTABLE))
             })
-            check(parts.isNotEmpty()) { "متن پیامک خالی است." }
             if (parts.size == 1) {
                 manager.sendTextMessage(item.getString("to"), null, parts[0], callbacks(false)[0], callbacks(true)[0])
             } else {
@@ -500,7 +513,9 @@ object SmsCore {
         } catch (e: Exception) {
             val reason = (e.message ?: e.javaClass.simpleName).take(180)
             prefs(c).edit().putString("status:$id", "send_failed:$reason").commit()
-            if (row != null && isDefault(c)) c.contentResolver.update(row, ContentValues().apply { put("type", 5); put("status", 64) }, null, null)
+            if (row != null && isDefault(c)) runCatching {
+                c.contentResolver.update(row, ContentValues().apply { put("type", 5); put("status", 64) }, null, null)
+            }
             notify(c, id.hashCode(), "ارسال پیامک انجام نشد", "پیام‌یار را باز کنید و وضعیت سیم‌کارت و مجوزها را بررسی کنید.")
         }
     }
@@ -516,20 +531,26 @@ object SmsCore {
             val reportStatus = report?.status ?: return
             deliveryFailure = deliveryReportFailure(reportStatus, intent.getStringExtra("format")) ?: return
         }
-        val count = intent.getIntExtra("parts", 1).coerceIn(1, 255)
-        val part = intent.getIntExtra("part", 0)
-        if (part !in 0 until count) return // Discard malformed or stale broadcasts.
-        val partKey = part.toString()
+        val count = intent.getIntExtra("parts", 0)
+        val part = intent.getIntExtra("part", -1)
+        if (count !in 1..255 || part !in 0 until count ||
+            intent.dataString != "payamyar:status/$id/$delivered/$part") return
         val preferences = prefs(c)
+        val previous = status(c, id)
+        if (previous == "unknown" || previous == "queued" ||
+            previous == "queue_unreadable" || previous.startsWith("cancelled")) return
+        // Callbacks issued by 3.0.23 have the same identity URI but no stored part count.
+        if (preferences.getInt("parts:$id", count) != count) return
+        val partKey = part.toString()
         val ackKey = "acks:$id:$delivered"
         val okKey = "ok:$id:$delivered"
         val acks = preferences.getStringSet(ackKey, emptySet())!!.toMutableSet()
         val accepted = preferences.getStringSet(okKey, emptySet())!!.toMutableSet()
-        acks.add(partKey)
+        if (!delivered && !acks.add(partKey)) return
+        if (delivered) acks.add(partKey)
         if (if (delivered) !deliveryFailure else code == Activity.RESULT_OK) {
             accepted.add(partKey)
         }
-        val previous = status(c, id)
         // Each segment has an independent sent callback and an optional delivery report.
         // A single delivered segment is NOT proof that the whole multipart SMS arrived.
         // RESULT_CANCELED (0) is an ambiguous vendor callback, not a confirmed failure.
@@ -541,12 +562,11 @@ object SmsCore {
             else -> BulkQueuePolicy.sentStatus(previous, code, acks.size,
                 accepted.size, count, SmsSendDiagnostic.describe(code))
         }
-        preferences.edit().putStringSet(ackKey, acks).putStringSet(okKey, accepted)
-            .putString("status:$id", next).commit()
+        check(preferences.edit().putStringSet(ackKey, acks).putStringSet(okKey, accepted)
+            .putString("status:$id", next).commit())
         // Sent callbacks release the next queued recipient; delivery reports
         // may arrive hours later and cannot safely be used as a throughput gate.
-        if (!delivered && (next == "accepted_by_radio" || next.startsWith("send_failed") ||
-                (next == "send_unconfirmed" && acks.size == count))) {
+        if (!delivered && BulkQueuePolicy.canAdvanceAfterSent(next, acks.size, count)) {
             bulkReceipt(c, id, next)
         }
         val row = prefs(c).getString("row:$id", null)
@@ -556,7 +576,12 @@ object SmsCore {
             else if (next == "accepted_by_radio" || next == "delivered" || next == "delivery_failed") {
                 values.put("type", 2); values.put("status", if (next == "delivered") 0 else if (next == "delivery_failed") 64 else 32)
             }
-            if (values.size() > 0) c.contentResolver.update(Uri.parse(row), values, null, null)
+            else if (!delivered && next == "send_unconfirmed" && acks.size == count) {
+                values.put("status", Telephony.TextBasedSmsColumns.STATUS_NONE)
+            }
+            if (values.size() > 0) runCatching {
+                c.contentResolver.update(Uri.parse(row), values, null, null)
+            }
         }
         if ((next == "accepted_by_radio" || next == "delivered") && !prefs(c).getBoolean("notified:$id", false)) {
             prefs(c).edit().putBoolean("notified:$id", true).apply()

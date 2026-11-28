@@ -58,6 +58,24 @@ class BulkQueuePolicyTest {
         }
     }
 
+    @Test fun multipartFailureWaitsForTheLastRadioCallback() {
+        val first = BulkQueuePolicy.sentStatus("pending", 4, 1, 0, 3, "no_service")
+        assertEquals("send_failed:no_service", first)
+        assertFalse(BulkQueuePolicy.canAdvanceAfterSent(first, 1, 3))
+        assertFalse(BulkQueuePolicy.canAdvanceAfterSent(first, 2, 3))
+
+        val last = BulkQueuePolicy.sentStatus(first, -1, 3, 2, 3, "")
+        assertEquals(first, last)
+        assertTrue(BulkQueuePolicy.canAdvanceAfterSent(last, 3, 3))
+    }
+
+    @Test fun earlyDeliveryReportDoesNotReleaseTheRadioGate() {
+        assertFalse(BulkQueuePolicy.canAdvanceAfterSent("delivered", 1, 2))
+        assertTrue(BulkQueuePolicy.canAdvanceAfterSent("delivered", 2, 2))
+        assertFalse(BulkQueuePolicy.canAdvanceAfterSent("send_unconfirmed", 1, 2))
+        assertTrue(BulkQueuePolicy.canAdvanceAfterSent("send_unconfirmed", 2, 2))
+    }
+
     @Test fun repeatedRadioErrorsDoNotFabricateDeliveryOrAuthorizeRetries() {
         repeat(3) {
             assertEquals("send_failed:no_service",

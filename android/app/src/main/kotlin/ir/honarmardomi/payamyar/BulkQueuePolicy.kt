@@ -22,6 +22,9 @@ internal object BulkQueuePolicy {
             status == "queue_unreadable" || status.startsWith("send_failed") ||
             status == "delivery_failed"
 
+    fun canAdvanceAfterSent(status: String, callbacks: Int, parts: Int): Boolean =
+        callbacks == parts && isSettled(status)
+
     fun afterTimeout(status: String): String =
         if (status == "pending") "send_unconfirmed" else status
 
@@ -39,9 +42,9 @@ internal object BulkQueuePolicy {
      */
     fun sentStatus(previous: String, resultCode: Int, callbacks: Int,
                    accepted: Int, parts: Int, diagnostic: String): String = when {
-        previous == "delivered" -> previous
-        resultCode != -1 && resultCode != 0 -> "send_failed:$diagnostic"
+        previous == "delivered" || previous == "accepted_by_radio" -> previous
         previous.startsWith("send_failed") || previous == "delivery_failed" -> previous
+        resultCode != -1 && resultCode != 0 -> "send_failed:$diagnostic"
         callbacks < parts -> if (resultCode == 0 && previous == "pending")
             "send_unconfirmed" else previous
         accepted == parts -> "accepted_by_radio"

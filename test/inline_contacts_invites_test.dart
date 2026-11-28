@@ -4,11 +4,13 @@ import 'package:payamyar/app_store.dart';
 import 'package:payamyar/screens/invite_friends_screen.dart';
 import 'package:payamyar/screens/message_interactions.dart';
 
+import 'inline_message_test_support.dart';
+
 void main() {
   testWidgets('bare domain opens a card with the HTTPS destination', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(
       body: InteractiveMessageText(text: 'سایت example.ir/page?id=1، امروز'))));
-    await tester.tap(find.text('example.ir/page?id=1'));
+    await tester.tapAt(inlineMessagePosition(tester, 'example.ir/page?id=1'));
     await tester.pumpAndSettle();
     expect(find.text('https://example.ir/page?id=1'), findsOneWidget);
     expect(find.text('باز کردن در مرورگر'), findsOneWidget);
@@ -22,8 +24,7 @@ void main() {
       )),
     ));
     await tester.pumpAndSettle();
-    expect(find.text('09100000000'), findsOneWidget);
-    await tester.longPress(find.text('09100000000'));
+    await tester.tapAt(inlineMessagePosition(tester, '09100000000'));
     await tester.pumpAndSettle();
     expect(find.text('تماس'), findsOneWidget);
     expect(find.text('اطلاعات'), findsOneWidget);

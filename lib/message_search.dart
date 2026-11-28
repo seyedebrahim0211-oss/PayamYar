@@ -5,6 +5,8 @@ import 'message_logic.dart';
 /// Neither query nor message content is sent to a server.
 class MessageSearch {
   static final RegExp _marks = RegExp(r'[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]');
+  static final _spaces = RegExp(r'\s+');
+  static final _notAsciiDigits = RegExp(r'[^0-9]');
   static const String _fa = '۰۱۲۳۴۵۶۷۸۹';
   static const String _ar = '٠١٢٣٤٥٦٧٨٩';
   static const String _separators = r""".,،؛;:!?؟/\\|()[]{}<>"'`_+*=٪%#@&^~$-–—«»…٬٫""" ;
@@ -42,19 +44,20 @@ class MessageSearch {
       }
       buffer.write(ch);
     }
-    return buffer.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    return buffer.toString().replaceAll(_spaces, ' ').trim();
   }
 
   // MessageRecord.body is immutable; weak keys release this cache when SMS
   // history is refreshed. Inbox tiles and per-chat search share one index.
   static final Expando<String> _indexedBodies = Expando<String>('sms-search');
+  static final _compactBodies = Expando<String>('sms-search-compact');
   static String indexedBody(MessageRecord message) =>
       _indexedBodies[message] ??= normalize(message.body);
 
   /// Iranian mobile numbers match across 09, +98 and 0098 spellings.
   /// Index only in memory; never upload phone numbers for search.
   static String phoneAliases(String raw) {
-    final digits = normalize(raw).replaceAll(RegExp(r'[^0-9]'), '');
+    final digits = normalize(raw).replaceAll(_notAsciiDigits, '');
     if (digits.length == 11 && digits.startsWith('09')) {
       final international = '98${digits.substring(1)}';
       return '$international 00$international';
@@ -73,13 +76,23 @@ class MessageSearch {
     return needle.isEmpty ? const <String>[] : needle.split(' ');
   }
 
-  static bool containsTerms(String normalizedSource, List<String> terms) {
+  static bool containsTerms(String normalizedSource, List<String> terms) =>
+      _containsTerms(normalizedSource, terms, () => normalizedSource.replaceAll(' ', ''));
+
+  static bool _matchesMessage(MessageRecord message, List<String> terms) {
+    final body = indexedBody(message);
+    return _containsTerms(body, terms,
+      () => _compactBodies[message] ??= body.replaceAll(' ', ''));
+  }
+
+  static bool _containsTerms(String normalizedSource, List<String> terms,
+      String Function() compactSource) {
     if (terms.isEmpty) return false;
     // Avoid allocating a missing-token list and compacting every message.
     String? compact;
     for (final term in terms) {
       if (normalizedSource.contains(term)) continue;
-      compact ??= normalizedSource.replaceAll(' ', '');
+      compact ??= compactSource();
       if (!compact.contains(term)) return false;
     }
     return true;
@@ -90,7 +103,7 @@ class MessageSearch {
 
   /// Give input, scrolling and cancellation a turn during a large local scan.
   static Future<List<MessageRecord>> scan(List<MessageRecord> rows, List<String> tokens,
-      Stopwatch budget, bool Function() cancelled) async {
+      Stopwatch budget, bool Function() cancelled, {bool? outgoing}) async {
     final hits = <MessageRecord>[];
     for (var i = 0; i < rows.length; i++) {
       if (budget.elapsedMicroseconds >= 3500) {
@@ -99,7 +112,8 @@ class MessageSearch {
         budget.reset();
       }
       final message = rows[i];
-      if (containsTerms(indexedBody(message), tokens)) hits.add(message);
+      if (outgoing != null && message.outgoing != outgoing) continue;
+      if (_matchesMessage(message, tokens)) hits.add(message);
     }
     return hits;
   }
@@ -111,6 +125,6 @@ class MessageSearch {
     final tokens = terms(query);
     if (tokens.isEmpty) return const [];
     return [for (final message in messages)
-      if (containsTerms(indexedBody(message), tokens)) message];
+      if (_matchesMessage(message, tokens)) message];
   }
 }

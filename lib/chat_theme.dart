@@ -22,7 +22,11 @@ class ChatLook {
       case ChatStyle.traditional:
         const gold = SColor.goldInk;
         return ChatLook(
-          background: BoxDecoration(color: dark ? const Color(0xFF13211F) : const Color(0xFFF5EEDF)),
+          background: BoxDecoration(gradient: LinearGradient(
+            begin: Alignment.topRight, end: Alignment.bottomLeft,
+            colors: dark
+                ? const [Color(0xFF102A29), Color(0xFF192520)]
+                : const [Color(0xFFE7F0E8), Color(0xFFF8EDDC)])),
           pattern: GirihPainter(color: (dark ? SColor.gold : SColor.goldInk).withValues(alpha: dark ? .07 : .08)),
           // شعاع از مقیاس طراحی می‌آید تا با کارت‌ها و فیلدها هم‌خانواده بماند.
           radius: SRadius.card,
@@ -32,7 +36,7 @@ class ChatLook {
                     colors: dark ? const [Color(0xFF136B6A), Color(0xFF0C4A4C)] : const [Color(0xFF0E8483), Color(0xFF0A5F63)])
                 : null,
             color: failed ? s.errorContainer : out ? null : (dark ? const Color(0xFF22302C) : const Color(0xFFFFFCF4)),
-            border: Border.all(color: gold.withValues(alpha: out ? .55 : .45), width: 1),
+            border: Border.all(color: (out ? SColor.gold : gold).withValues(alpha: out ? .38 : .28), width: 1),
             boxShadow: [BoxShadow(color: const Color(0xFF5A4520).withValues(alpha: .08), blurRadius: 8, offset: const Offset(0, 3))],
           ),
           ink: (out, failed) => failed ? s.onErrorContainer : out ? Colors.white : (dark ? const Color(0xFFF2E9D6) : const Color(0xFF2B2416)),
@@ -56,12 +60,12 @@ class ChatLook {
           radius: SRadius.sheet - 6,
           bubble: (out, failed) => BoxDecoration(
             color: failed ? s.errorContainer.withValues(alpha: .85)
-                : out ? s.primary.withValues(alpha: dark ? .45 : .62)
+                : out ? s.primaryContainer.withValues(alpha: .94)
                 : Colors.white.withValues(alpha: dark ? .10 : .58),
             border: Border.all(color: Colors.white.withValues(alpha: dark ? .18 : .75), width: 1),
             boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .06), blurRadius: 14, offset: const Offset(0, 6))],
           ),
-          ink: (out, failed) => failed ? s.onErrorContainer : out ? Colors.white : (dark ? Colors.white : const Color(0xFF1D2433)),
+          ink: (out, failed) => failed ? s.onErrorContainer : out ? s.onPrimaryContainer : s.onSurface,
           composer: BoxDecoration(
             color: Colors.white.withValues(alpha: dark ? .10 : .7),
             borderRadius: BorderRadius.circular(SRadius.sheet),
@@ -106,23 +110,28 @@ class GirihPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = 1;
-    const step = 56.0;
-    for (var y = 0.0; y < size.height + step; y += step) {
-      for (var x = ((y / step).round().isOdd ? step / 2 : 0.0); x < size.width + step; x += step) {
-        final star = Path();
-        for (var k = 0; k < 16; k++) {
-          final r = k.isOdd ? 9.0 : 15.0;
-          final a = (k * 22.5 - 90) * math.pi / 180;
-          final p = Offset(x + r * math.cos(a), y + r * math.sin(a));
-          if (k == 0) {
-            star.moveTo(p.dx, p.dy);
-          } else {
-            star.lineTo(p.dx, p.dy);
-          }
-        }
-        star.close();
+    const step = 62.0;
+    final star = Path();
+    for (var k = 0; k < 16; k++) {
+      final radius = k.isOdd ? 8.0 : 14.0;
+      final angle = (k * 22.5 - 90) * math.pi / 180;
+      final x = radius * math.cos(angle);
+      final y = radius * math.sin(angle);
+      if (k == 0) {
+        star.moveTo(x, y);
+      } else {
+        star.lineTo(x, y);
+      }
+    }
+    star.close();
+    for (var row = 0; row * step < size.height + step; row++) {
+      final y = row * step;
+      for (var x = row.isOdd ? step / 2 : 0.0; x < size.width + step; x += step) {
+        canvas.save();
+        canvas.translate(x, y);
         canvas.drawPath(star, paint);
-        canvas.drawCircle(Offset(x, y), 3, paint);
+        canvas.drawCircle(Offset.zero, 2.5, paint);
+        canvas.restore();
       }
     }
   }
@@ -137,9 +146,13 @@ class BlobPainter extends CustomPainter {
   const BlobPainter({required this.dark, required this.tint});
   @override
   void paint(Canvas canvas, Size size) {
-    void blob(double fx, double fy, double r, Color c) => canvas.drawCircle(
-      Offset(size.width * fx, size.height * fy), r,
-      Paint()..color = c..maskFilter = const MaskFilter.blur(BlurStyle.normal, 60));
+    void blob(double fx, double fy, double r, Color color) {
+      final center = Offset(size.width * fx, size.height * fy);
+      final paint = Paint()..shader = RadialGradient(
+        colors: [color, color.withValues(alpha: 0)],
+      ).createShader(Rect.fromCircle(center: center, radius: r));
+      canvas.drawCircle(center, r, paint);
+    }
     blob(.85, .15, 120, tint.withValues(alpha: dark ? .35 : .30));
     blob(.15, .55, 140, const Color(0xFFB39DDB).withValues(alpha: dark ? .25 : .35));
     blob(.7, .9, 130, const Color(0xFFFFCC80).withValues(alpha: dark ? .18 : .35));

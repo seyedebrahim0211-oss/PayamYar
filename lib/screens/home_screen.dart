@@ -335,6 +335,8 @@ class _ConversationsPageState extends State<ConversationsPage> {
     }
   }
 
+  bool? _outgoingSearch;
+
   void _queueSearch(String value) {
     _searchDebounce?.cancel();
     final generation = ++_generation;
@@ -358,6 +360,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
     final results = <Conversation>[];
     final hits = <String, ({String query, MessageRecord first, int count})>{};
     final budget = Stopwatch()..start();
+    final outgoing = _outgoingSearch;
     for (final c in rows) {
       if (budget.elapsedMicroseconds >= 3500) {
         await Future<void>.delayed(Duration.zero);
@@ -365,9 +368,12 @@ class _ConversationsPageState extends State<ConversationsPage> {
         budget.reset();
       }
       final sender = _senderSearchText(c);
-      final remaining = tokens.where((t) => !MessageSearch.containsTerms(sender, [t])).toList();
+      final remaining = outgoing == null
+          ? tokens.where((t) => !MessageSearch.containsTerms(sender, [t])).toList()
+          : tokens;
       if (remaining.isNotEmpty) {
-        final matches = await MessageSearch.scan(c.messages, remaining, budget, cancelled);
+        final matches = await MessageSearch.scan(c.messages, remaining, budget, cancelled,
+          outgoing: outgoing);
         if (cancelled()) return;
         if (matches.isEmpty) continue;
         hits[c.address] = (query: remaining.join(' '), first: matches.first, count: matches.length);
@@ -661,6 +667,19 @@ class _ConversationsPageState extends State<ConversationsPage> {
                     ),
                   ),
                 ))),
+              if (query.trim().isNotEmpty)
+                SliverToBoxAdapter(child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Wrap(children: [
+                    for (final (value, label) in const <(bool?, String)>[
+                      (null, 'همه نتایج'), (false, 'دریافتی'), (true, 'ارسالی'),
+                    ])
+                      _chip(label, _outgoingSearch == value, () {
+                        _outgoingSearch = value;
+                        _queueSearch(query);
+                      }),
+                  ]),
+                )),
               if (!widget.archive && query.isEmpty) const SliverToBoxAdapter(child: WhatsNewCard()),
 
               if (store.update != null && !store.updateDismissed && !widget.archive)
@@ -683,7 +702,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
                 const SliverToBoxAdapter(child: Padding(
                   padding: EdgeInsets.all(40),
                   child: Center(child: CircularProgressIndicator()))),
-              if (!widget.archive)
+              if (!widget.archive && query.trim().isEmpty)
                 // Scales with text size and leaves room for 48dp chip tap targets.
                 SliverToBoxAdapter(child: SizedBox(height: MediaQuery.textScalerOf(context).scale(44) + 16, child: ListView(
                   scrollDirection: Axis.horizontal,
@@ -1010,7 +1029,7 @@ class ConversationTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(20),
           onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
             builder: (_) => ConversationScreen(store: store, address: conversation.address,
-              initialSearch: bodyQuery))),
+              initialSearch: bodyQuery, initialMessageId: hit?.first.id))),
           onLongPress: onLongPress,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),

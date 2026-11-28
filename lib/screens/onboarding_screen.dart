@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../app_channel.dart';
 import '../app_store.dart';
 import '../brand_mark.dart';
 import '../sms_bridge.dart';
+import 'home_screen.dart' show UpdateBanner;
 import 'privacy_disclosure_screen.dart';
 
-/// First-run pages: (1) grant SMS, contacts and notification access, (2) make PayamYar the default SMS app.
+/// First-run activation follows the system role request with SMS permissions.
 class OnboardingScreen extends StatefulWidget {
   final AppStore store;
   const OnboardingScreen({super.key, required this.store});
@@ -13,9 +15,39 @@ class OnboardingScreen extends StatefulWidget {
   State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-class _OnboardingScreenState extends State<OnboardingScreen> {
+class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBindingObserver {
   bool busy = false;
   bool denied = false;
+  bool roleDenied = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    store.resumePendingUpdate();
+    if (!busy) _checkActivation();
+  }
+
+  Future<void> _checkActivation() async {
+    await store.checkPermissions();
+    if (!mounted) return;
+    final permissions = store.permissions;
+    if (permissions.isDefault && permissions.canRead && permissions.canSend) {
+      await store.finishOnboarding();
+      await store.refresh();
+    }
+  }
 
   AppStore get store => widget.store;
   // Google Play requires the default SMS role *before* requesting restricted SMS access.
@@ -38,29 +70,38 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     setState(() => busy = true);
     try {
       await store.requestDefault();
+      await _checkActivation();
     } catch (_) {
-      // The user can still continue; the inbox shows a reminder card.
+      // Keep the system settings link available if the request could not open.
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          roleDenied = !store.permissions.isDefault;
+        });
+      }
     }
-    await store.checkPermissions();
-    if (store.permissions.isDefault && store.permissions.canRead && store.permissions.canSend) {
-      await store.finishOnboarding();
-    }
-    if (mounted) setState(() => busy = false);
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final String title, body, action;
-    if (permissionStep) {
+    if (!store.available) {
+      title = 'پیامک در این دستگاه در دسترس نیست';
+      body = 'برای فعال‌سازی پیام‌یار، دستگاه باید قابلیت ارسال و دریافت پیامک داشته باشد.';
+      action = 'بررسی دوباره';
+    } else if (permissionStep) {
       title = denied ? 'دسترسی لازم است' : 'به پیام‌یار خوش آمدید';
       body = denied
           ? 'بدون دسترسی پیامک، پیام‌یار نمی‌تواند پیام‌های گوشی را نمایش دهد. دوباره «اجازه دادن» را بزنید یا از تنظیمات گوشی، دسترسی پیامک را برای پیام‌یار روشن کنید.'
-          : 'خواندن و ارسال پیامک برای پیام‌رسانی، دسترسی مخاطبین برای نام‌ها و دسترسی اعلان‌ها برای هشدار پیام جدید است. دسترسی مخاطبین و اعلان‌ها را می‌توانید در تنظیمات گوشی تغییر دهید. محتوای پیام‌ها برای قابلیت‌های معمول روی دستگاه تحلیل می‌شود.';
+          : 'دسترسی پیامک برای خواندن، دریافت و ارسال پیام‌ها و دسترسی تلفن برای انتخاب سیم‌کارت استفاده می‌شود. اعلان‌ها و مخاطبین را می‌توانید بعداً در تنظیمات پیام‌یار فعال کنید.';
       action = denied ? 'اجازه دادن دوباره' : 'اجازه دسترسی';
     } else {
-      title = 'پیام‌یار را فعال کنید';
-      body = 'ابتدا به انتخاب خودتان پیام‌یار را پیام‌رسان پیش‌فرض گوشی کنید. تنها پس از این مرحله، دسترسی‌های حساس پیامک درخواست می‌شوند. با لغو این انتخاب، پیام‌یار باید استفاده از مجوزهای پیامک را متوقف کند.';
+      title = roleDenied ? 'نقش پیامک فعال نشد' : 'پیام‌یار را فعال کنید';
+      body = roleDenied
+          ? 'اندروید درخواست نقش پیامک را تأیید نکرد. از «برنامه‌های پیش‌فرض گوشی» وضعیت پیام‌یار را بررسی کنید. اگر سیستم نصب فعلی را محدود کرده است، نسخهٔ رسمی را از منبع انتشار پیام‌یار دریافت کنید.'
+          : 'پیام‌یار را در پنجرهٔ اندروید به‌عنوان برنامهٔ پیش‌فرض پیامک انتخاب کنید تا دسترسی پیامک فعال شود.';
       action = 'انتخاب پیام‌رسان پیش‌فرض';
     }
     return Scaffold(
@@ -89,7 +130,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: scheme.onSurfaceVariant, height: 1.8)),
             const Spacer(),
             FilledButton(
-              onPressed: busy ? null : (permissionStep ? _grant : _makeDefault),
+              onPressed: busy ? null : !store.available ? _checkActivation
+                  : permissionStep ? _grant : _makeDefault,
               child: busy
                   ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5))
                   : Text(action),
@@ -103,10 +145,28 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             const SizedBox(height: 6),
             if (permissionStep && denied)
               TextButton(onPressed: SmsBridge.openAppSettings, child: const Text('باز کردن تنظیمات گوشی'))
-            else if (!permissionStep)
-              TextButton(onPressed: busy ? null : () => SmsBridge.openAppSettings(), child: const Text('تنظیمات برنامه'))
+            else if (!permissionStep && store.available)
+              TextButton(
+                onPressed: busy ? null : () async {
+                  if (!await SmsBridge.openDefaultSmsSettings()) await SmsBridge.openAppSettings();
+                },
+                child: const Text('برنامه‌های پیش‌فرض گوشی'),
+              )
             else
               const SizedBox(height: 48),
+            if (AppChannel.inAppUpdates && store.update != null && !store.updateDismissed)
+              UpdateBanner(store: store)
+            else if (AppChannel.inAppUpdates)
+              TextButton.icon(
+                onPressed: busy ? null : () async {
+                  final available = await store.checkForUpdate(manual: true);
+                  if (!available && !store.updateCheckFailed && mounted) {
+                    store.onNotice?.call('نسخهٔ جدیدی در دسترس نیست.');
+                  }
+                },
+                icon: const Icon(Icons.system_update_rounded),
+                label: const Text('بررسی به‌روزرسانی'),
+              ),
           ])),
         ))),
       ),

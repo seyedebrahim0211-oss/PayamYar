@@ -59,6 +59,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
   final List<PendingSend> undoGroup = [];
   String lastSentBody = '';
   bool sending = false;
+  bool _confirmingSend = false;
   bool stopQueueing = false;
   bool openingContacts = false;
   int queuedCount = 0;
@@ -237,7 +238,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     setState(() => openingContacts = true);
     try {
       if (!store.permissions.contacts) {
-        final updated = await store.requestPermissions();
+        final updated = await store.requestPermissions(contacts: true);
         if (!updated.contacts) {
           store.onNotice?.call('برای انتخاب مخاطبان، مجوز دفترچه تلفن را در تنظیمات برنامه فعال کنید.');
           return;
@@ -367,7 +368,17 @@ class _ComposeScreenState extends State<ComposeScreen> {
   }
 
   Future<void> _send() async {
-    if (sending) return;
+    if (sending || _confirmingSend) return;
+    _confirmingSend = true;
+    try {
+      await _queueConfirmedSend();
+    } finally {
+      _confirmingSend = false;
+      if (mounted && sending) setState(() => sending = false);
+    }
+  }
+
+  Future<void> _queueConfirmedSend() async {
     final targets = _targets();
     if (targets == null) return;
     final text = body.text.trim();
@@ -404,7 +415,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                 'اپراتور ممکن است برای هر پیامک هزینه دریافت کند. '
                 'سیم‌کارت انتخابی: ${store.sims.where((sim) => sim['id'] == groupSim).map((sim) => sim['label']).firstOrNull ?? 'انتخاب‌شده'}. '
                 'پس از تأیید، پیام‌ها در صف کنترل‌شده (حداکثر ۱۲ تلاش در دقیقه و فاصله دست‌کم ۴ ثانیه) ثبت می‌شوند. '
-                'پس از تأیید ارسال شبکه، نوبت مخاطب بعدی می‌رسد؛ در خطای شبکه صف متوقف می‌شود. '
+                'پس از مشخص‌شدن نتیجهٔ همهٔ بخش‌های پیامک، نوبت مخاطب بعدی می‌رسد. در خطا یا بی‌پاسخی، صف با فاصلهٔ بیشتر ادامه پیدا می‌کند و تلاش قبلی خودکار تکرار نمی‌شود. '
                 'این روش تضمین عبور از محدودیت اپراتور نیست؛ $undoNote'),
               const SizedBox(height: 12),
               const CarrierSmsLimits(compact: true),
