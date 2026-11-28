@@ -88,8 +88,9 @@ class _InteractiveMessageTextState extends State<InteractiveMessageText> {
     if (uri == null ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
         uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty)
+        uri.userInfo.isNotEmpty) {
       return;
+    }
     final proceed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(

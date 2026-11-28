@@ -74,10 +74,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
     } catch (_) {
       // Keep the system settings link available if the request could not open.
     } finally {
-      if (mounted) setState(() {
-        busy = false;
-        roleDenied = !store.permissions.isDefault;
-      });
+      if (mounted) {
+        setState(() {
+          busy = false;
+          roleDenied = !store.permissions.isDefault;
+        });
+      }
     }
   }
 
