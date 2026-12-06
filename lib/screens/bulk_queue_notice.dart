@@ -102,9 +102,6 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
     if (finished && _accepted + _issues == 0) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
     final hadProblem = _lastOutcome == 'send_unconfirmed' ||
-        _accepted = (state['accepted'] as num?)?.toInt() ?? 0;
-        _unconfirmed = (state['unconfirmed'] as num?)?.toInt() ?? 0;
-        _recipientSuffix = state['recipientSuffix']?.toString() ?? '';
         _lastOutcome == 'queue_unreadable' ||
         _lastOutcome.startsWith('send_failed');
     final status = finished
