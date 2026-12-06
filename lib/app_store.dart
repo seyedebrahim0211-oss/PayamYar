@@ -101,6 +101,34 @@ class AppStore extends ChangeNotifier {
   List<String> templates = [];
   List<Map<dynamic, dynamic>> sims = [];
   int selectedSim = -1;
+  Future<void>? _simLookup;
+  bool get findingSims => _simLookup != null;
+  String? simError;
+  bool _disposed = false;
+
+  Future<void> refreshSims() => _simLookup ??= _readSims().whenComplete(() {
+    _simLookup = null;
+    if (!_disposed) notifyListeners();
+  });
+
+  Future<void> _readSims() async {
+    try {
+      final found = await SmsBridge.subscriptions();
+      sims = found.where((sim) => sim['id'] is int && (sim['id'] as int) >= 0).toList();
+      simError = null;
+      if (sims.isNotEmpty) selectedSim = GroupSimChoice.privateSend(selectedSim, sims) ?? -1;
+    } catch (_) {
+      sims = [];
+      simError = 'خواندن سیم‌کارت‌ها ممکن نشد. دوباره تلاش کنید.';
+    }
+  }
+
+  String? get sendPermissionError {
+    if (!permissions.isDefault) return 'پیام‌یار را پیام‌رسان پیش‌فرض کنید.';
+    if (!permissions.phone) return 'برای شناسایی سیم‌کارت، مجوز تلفن را در تنظیمات برنامه فعال کنید.';
+    if (!permissions.canSend) return 'مجوز ارسال پیامک را در تنظیمات برنامه فعال کنید.';
+    return null;
+  }
   final List<PendingSend> pendingSends = [];
   final SmsGroupStore smsGroups = SmsGroupStore();
   final ConversationFolders folders = ConversationFolders();
@@ -219,6 +247,7 @@ class AppStore extends ChangeNotifier {
       available = await SmsBridge.available();
       final hadContacts = permissions.contacts;
       permissions = await SmsBridge.status();
+      if (permissions.phone && permissions.isDefault) unawaited(refreshSims());
       if (!permissions.contacts) {
         if (hadContacts) _contactEpoch++;
         if (names.isNotEmpty) directoryRevision++;
@@ -376,9 +405,6 @@ class AppStore extends ChangeNotifier {
       messages = _buffer;
       if (!_progressive) _rebuild();
       _buffer = [];
-      sims = (await SmsBridge.subscriptions())
-          .where((s) => s['id'] is int && (s['id'] as int) >= 0).toList();
-      selectedSim = GroupSimChoice.privateSend(selectedSim, sims) ?? -1;
       unawaited(_loadNames());
     } catch (_) {
       error = 'خواندن پیامک‌های گوشی ممکن نشد.';
@@ -833,13 +859,15 @@ class AppStore extends ChangeNotifier {
     }
     // A non-default SMS app cannot reliably write its sent row to Android's SMS provider.
     // Refuse the send and preserve the user's draft instead of showing a ghost message.
-    if (!permissions.isDefault || !permissions.canSend) {
-      onNotice?.call('برای ثبت مطمئن پیام ارسالی، ابتدا پیام‌یار را برنامه پیش‌فرض پیامک کنید. متن شما حفظ شد.');
+    final permissionError = sendPermissionError;
+    if (permissionError != null) {
+      onNotice?.call(permissionError);
       return null;
     }
+    if (sims.isEmpty || findingSims) await refreshSims();
     final sendSim = groupSim ?? GroupSimChoice.privateSend(selectedSim, sims) ?? -1;
     if (sendSim < 0 || !sims.any((sim) => sim['id'] == sendSim)) {
-      onNotice?.call('سیم‌کارت ارسال مشخص نیست. ابتدا سیم‌کارت ۱ یا ۲ را انتخاب کنید؛ متن پیام حفظ شد.');
+      onNotice?.call(simError ?? 'سیم‌کارت ارسال مشخص نیست. ابتدا سیم‌کارت ۱ یا ۲ را انتخاب کنید؛ متن پیام حفظ شد.');
       return null;
     }
     try {
@@ -953,6 +981,7 @@ class AppStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _closed = true;
     _sendPoll?.cancel();
     _debounce?.cancel();

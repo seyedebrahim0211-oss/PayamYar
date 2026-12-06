@@ -7,10 +7,11 @@ class SmsPermissionState {
   final bool canRead;
   final bool canSend;
   final bool contacts;
-  const SmsPermissionState({required this.canRead, required this.canSend, this.isDefault = false, this.contacts = false});
+  final bool phone;
+  const SmsPermissionState({required this.canRead, required this.canSend, this.isDefault = false, this.phone = true, this.contacts = false});
   static SmsPermissionState fromMap(Map<String, bool> raw) => SmsPermissionState(
     canRead: raw['read'] ?? false, canSend: raw['send'] ?? false,
-    isDefault: raw['default'] ?? false, contacts: raw['contacts'] ?? false);
+    phone: raw['phone'] ?? raw['send'] ?? false, isDefault: raw['default'] ?? false, contacts: raw['contacts'] ?? false);
 }
 
 /// Android "special access" switches that keep background SMS delivery and timing reliable.

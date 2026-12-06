@@ -326,32 +326,26 @@ class _ComposeScreenState extends State<ComposeScreen> {
   }
 
   Future<void> _reloadSims() async {
-    try {
-      final discovered = await SmsBridge.subscriptions();
-      if (!mounted) return;
-      setState(() {
-        store.sims = discovered.where((sim) =>
-            sim['id'] is int && (sim['id'] as int) >= 0).toList();
-        if (!store.sims.any((sim) => sim['id'] == _explicitGroupSim)) {
-          _explicitGroupSim = null;
-        }
-      });
-      if (store.sims.length == 1 && store.selectedSim != store.sims.first['id']) {
-        store.selectSim(store.sims.first['id'] as int);
-      }
-    } catch (_) {
-      // The user can try again. Never silently fall back to the default SIM.
-    }
+    await store.refreshSims();
+    if (!mounted) return;
+    setState(() {
+      _explicitGroupSim = GroupSimChoice.privateSend(_explicitGroupSim, store.sims);
+    });
   }
 
   Future<int?> _groupSim() async {
-    if (_explicitGroupSim == null) {
-      store.onNotice?.call('برای ارسال گروهی، سیم‌کارت را در بخش «سیم‌کارت ارسال گروهی» انتخاب کنید.');
-      return null;
-    }
     try {
-      final active = await SmsBridge.subscriptions();
-      final selected = GroupSimChoice.active(_explicitGroupSim, active);
+      final chosen = _explicitGroupSim;
+      await store.refreshSims();
+      if (!mounted) return null;
+      final selected = chosen == null
+          ? GroupSimChoice.privateSend(null, store.sims)
+          : GroupSimChoice.active(chosen, store.sims);
+      if (chosen == null && selected == null) {
+        setState(() {});
+        store.onNotice?.call(store.simError ?? 'برای ارسال گروهی، سیم‌کارت فعال را انتخاب کنید.');
+        return null;
+      }
       if (selected == null) {
         store.onNotice?.call('سیم‌کارت انتخاب‌شده دیگر فعال نیست؛ دوباره انتخاب کنید.');
         if (mounted) setState(() => _explicitGroupSim = null);
@@ -396,7 +390,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     int? groupSim;
     if ((targets.length > 1 || groupMode) && store.android) {
       if (!store.permissions.isDefault || !store.permissions.canSend) {
-        store.onNotice?.call('برای ارسال گروهی، پیام‌یار را پیام‌رسان پیش‌فرض کنید و مجوز ارسال را بدهید.');
+        store.onNotice?.call(store.sendPermissionError!);
         return;
       }
       groupSim = await _groupSim();

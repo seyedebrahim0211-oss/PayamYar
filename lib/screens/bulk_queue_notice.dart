@@ -20,6 +20,9 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
   bool _paused = false;
   String _reason = '';
   int _issues = 0;
+  int _accepted = 0;
+  int _unconfirmed = 0;
+  String _recipientSuffix = '';
   String _lastOutcome = '';
 
   @override
@@ -41,6 +44,9 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
         _paused = state['paused'] == true;
         _reason = state['reason']?.toString() ?? '';
         _issues = (state['issues'] as num?)?.toInt() ?? 0;
+        _accepted = (state['accepted'] as num?)?.toInt() ?? 0;
+        _unconfirmed = (state['unconfirmed'] as num?)?.toInt() ?? 0;
+        _recipientSuffix = state['recipientSuffix']?.toString() ?? '';
         _lastOutcome = state['lastOutcome']?.toString() ?? '';
       });
     } catch (_) {
@@ -92,17 +98,23 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
 
   @override
   Widget build(BuildContext context) {
-    if (_queued == 0 && !_paused && !_waiting) return const SizedBox.shrink();
+    final finished = _queued == 0 && !_paused && !_waiting;
+    if (finished && _accepted + _issues == 0) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
     final hadProblem = _lastOutcome == 'send_unconfirmed' ||
+        _accepted = (state['accepted'] as num?)?.toInt() ?? 0;
+        _unconfirmed = (state['unconfirmed'] as num?)?.toInt() ?? 0;
+        _recipientSuffix = state['recipientSuffix']?.toString() ?? '';
         _lastOutcome == 'queue_unreadable' ||
         _lastOutcome.startsWith('send_failed');
-    final status = _paused
+    final status = finished
+        ? 'نتیجهٔ اولیهٔ آخرین صف: ${Jalali.digits(_accepted)} پذیرفته‌شده، ${Jalali.digits(_issues - _unconfirmed)} ناموفق، ${Jalali.digits(_unconfirmed)} نامشخص.'
+        : _paused
         ? 'صف متوقف شده است. ${_reason.isEmpty ? 'وضعیت شبکه را بررسی کنید.' : _reason}'
         : _reason.isNotEmpty
             ? 'صف محفوظ است؛ بررسی خودکار ادامه دارد. $_reason'
             : _waiting
-                ? 'در انتظار نتیجه ارسال از گوشی؛ ${Jalali.digits(_queued)} پیام دیگر در صف است.'
+                ? 'در انتظار پاسخ گوشی برای گیرنده ${Jalali.digits(_recipientSuffix)}…؛ ${Jalali.digits(_queued)} پیام دیگر در صف است.'
                 : '${Jalali.digits(_queued)} پیام در صف؛ ارسال خودکار با فاصله کنترل‌شده انجام می‌شود.';
     final warning = hadProblem && _issues > 0
         ? '${Jalali.digits(_issues)} تلاش ناموفق یا نامشخص؛ پیامِ امتحان‌شده خودکار تکرار نمی‌شود.'

@@ -977,14 +977,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   }
 
   Widget _inputBar(ColorScheme scheme, ChatLook look) {
-    final dualSim = store.sims.length > 1;
+    final hasSim = store.sims.isNotEmpty;
     final pendingHere = store.pendingSends.where((p) => store.key(p.to) == store.key(widget.address)).toList();
     return SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (dualSim)
+          if (hasSim)
             Padding(
               padding: const EdgeInsetsDirectional.only(start: 7, end: 7, bottom: 5),
               child: Row(children: [
@@ -1011,8 +1011,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           if (store.android && store.sims.isEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: Text('سیم‌کارت فعال شناسایی نشد؛ مجوز تلفن را بررسی کنید.',
-                style: TextStyle(color: scheme.error, fontSize: 12))),
+              child: TextButton(onPressed: store.findingSims ? null : store.refreshSims,
+                child: Text(store.findingSims ? 'در حال شناسایی سیم‌کارت…' : store.sendPermissionError ?? store.simError ?? 'جست‌وجوی دوبارهٔ سیم‌کارت',
+                style: TextStyle(color: scheme.error, fontSize: 12)))),
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: input,
             builder: (context, value, _) => value.text.isEmpty

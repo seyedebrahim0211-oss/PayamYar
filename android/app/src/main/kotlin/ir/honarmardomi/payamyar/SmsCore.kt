@@ -139,7 +139,7 @@ object SmsCore {
         val grouped = group
         if (grouped && prefs(c).all.keys.none { it.startsWith("group:") } &&
             prefs(c).getString("bulk.active", null) == null) {
-            prefs(c).edit().putInt("bulk.issuesTotal", 0).putInt("bulk.issueStreak", 0)
+            prefs(c).edit().putInt("bulk.issuesTotal", 0).putInt("bulk.accepted", 0).putInt("bulk.unconfirmed", 0).putInt("bulk.issueStreak", 0)
                 .remove("bulk.lastOutcome").remove("bulk.reason").commit()
         }
         val due = item.getLong("due")
@@ -197,6 +197,9 @@ object SmsCore {
             "paused" to p.getBoolean("bulk.paused", false),
             "reason" to (p.getString("bulk.reason", "") ?: ""),
             "queued" to p.all.keys.count { it.startsWith("group:") },
+            "accepted" to p.getInt("bulk.accepted", 0),
+            "unconfirmed" to p.getInt("bulk.unconfirmed", 0),
+            "recipientSuffix" to (p.getString("bulk.recipientSuffix", "") ?: ""),
             "waiting" to (p.getString("bulk.active", "") ?: "").isNotEmpty(),
             "nextAt" to p.getLong("bulk.nextAt", 0L),
             "lastOutcome" to (p.getString("bulk.lastOutcome", "") ?: ""),
@@ -233,6 +236,9 @@ object SmsCore {
         val edit = p.edit().remove("bulk.active").remove("bulk.activeAt")
             .remove("bulk.reason").putLong("bulk.nextAt", nextAt)
             .putInt("bulk.issueStreak", streak).putString("bulk.lastOutcome", state)
+        if (accepted) edit.putInt("bulk.accepted", p.getInt("bulk.accepted", 0) + 1)
+        if (state == "send_unconfirmed") edit.putInt("bulk.unconfirmed", p.getInt("bulk.unconfirmed", 0) + 1)
+        edit.remove("bulk.recipientSuffix")
         if (!accepted) edit.putInt("bulk.issuesTotal", p.getInt("bulk.issuesTotal", 0) + 1)
         check(edit.commit())
         val next = p.all.entries.filter { it.key.startsWith("group:") && it.value is Long }
@@ -482,6 +488,9 @@ object SmsCore {
         if (System.currentTimeMillis() < item.getLong("due")) { arm(c, id, item.getLong("due")); return }
         // Commit before the radio call: never automatically retry an ambiguous send.
         check(prefs(c).edit().remove("queue:$id").remove("group:$id").putString("status:$id", "pending").commit())
+        if (prefs(c).getString("bulk.active", null) == id) {
+            prefs(c).edit().putString("bulk.recipientSuffix", item.getString("to").takeLast(4)).apply()
+        }
         var row: Uri? = null
         try {
             requireDefault(c)

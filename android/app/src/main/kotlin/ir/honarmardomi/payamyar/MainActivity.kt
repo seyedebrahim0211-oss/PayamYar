@@ -551,6 +551,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private fun permissionMap(): Map<String, Boolean> {
         val smsRole = SmsCore.isDefault(this)
         return mapOf("read" to (smsRole && has(Manifest.permission.READ_SMS)),
+            "phone" to has(Manifest.permission.READ_PHONE_STATE),
             "send" to (smsRole && has(Manifest.permission.SEND_SMS) && has(Manifest.permission.READ_PHONE_STATE)),
             "contacts" to has(Manifest.permission.READ_CONTACTS), "default" to smsRole)
     }
