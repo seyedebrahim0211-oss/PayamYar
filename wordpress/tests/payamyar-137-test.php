@@ -25,9 +25,18 @@ check(py137_place_key('سایر', 'خیابان امام، پلاک 2') === py13
 check(count(py137_recipients("bale:12345\neitaa:my_channel\nhttp://evil\nbale:12345")) === 2, 'recipients');
 
 // The exact text the app sends (CityReport.text), also with its lines joined by the panel.
-$sms = "گزارش ۱۳۷ (آزمایشی)\nنوع: روشنایی\nمحل: خیابان امام، کوچه ۲\nنقشه: https://maps.google.com/?q=33.86832,57.42891\nشرح: چراغ سوخته است\nنزدیک پل";
+$sms = "گزارش ۱۳۷ (آزمایشی)\nنوع: روشنایی\nمحل: خیابان امام، کوچه ۲\nنقشه: https://maps.google.com/?q=33.86832,57.42891\nنام: علی رضایی\nشرح: چراغ سوخته است\nنزدیک پل";
 $r = py137_parse_sms($sms);
 check($r['category'] === 'روشنایی' && $r['place'] === 'خیابان امام، کوچه ۲' && $r['location'] === [33.86832, 57.42891], 'an app SMS is read');
+check($r['name'] === 'علی رضایی', 'the sender name is read');
+check(py137_parse_sms('137 چاله بزرگ جلوی مدرسه')['name'] === '', 'the name is optional');
+check([py137_phone('989121234567'), py137_phone('+98 912 123 4567'), py137_phone('۰۹۱۲۱۲۳۴۵۶۷')] === array_fill(0, 3, '09121234567'), 'sender numbers are shown as dialled');
+check(py137_phone(['x']) === '', 'a malformed sender is refused');
+check(py137_bale_chats(['ok' => true, 'result' => [
+    ['message' => ['chat' => ['id' => 42, 'first_name' => 'علی', 'last_name' => 'رضایی']]],
+    ['message' => ['chat' => ['id' => 42, 'first_name' => 'علی', 'last_name' => 'رضایی']]],
+    ['callback_query' => []]]]) === [['42', 'علی رضایی']], 'each bot contact is listed once');
+check(py137_bale_chats(['ok' => false]) === null, 'a refused token is not an empty list');
 check($r['details'] === "چراغ سوخته است\nنزدیک پل", 'the whole description is kept');
 $joined = py137_parse_sms(str_replace("\n", ' ', $sms));
 check([$joined['category'], $joined['place'], $joined['location']] === [$r['category'], $r['place'], $r['location']], 'joined lines are read the same');

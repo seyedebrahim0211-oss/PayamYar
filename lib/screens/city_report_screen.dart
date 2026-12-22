@@ -74,6 +74,7 @@ class _CityReportScreenState extends State<CityReportScreen> {
   final place = TextEditingController();
   final details = TextEditingController();
   final phone = TextEditingController();
+  final name = TextEditingController();
   String category = CityReport.categories.first;
   bool online = false;
   bool busy = false;
@@ -88,7 +89,7 @@ class _CityReportScreenState extends State<CityReportScreen> {
   String _requestFor = '';
 
   CityReport get report => CityReport(category: category, place: place.text,
-    details: details.text, phone: phone.text, location: location);
+    details: details.text, phone: phone.text, name: name.text, location: location);
 
   @override
   void initState() {
@@ -158,6 +159,7 @@ class _CityReportScreenState extends State<CityReportScreen> {
     place.dispose();
     details.dispose();
     phone.dispose();
+    name.dispose();
     super.dispose();
   }
 
@@ -339,6 +341,10 @@ class _CityReportScreenState extends State<CityReportScreen> {
           const SizedBox(height: 6),
           TextField(controller: details, maxLength: CityReport.maxDetails, minLines: 3, maxLines: 6,
             decoration: const InputDecoration(labelText: 'شرح مشکل', alignLabelWithHint: true)),
+          const SizedBox(height: 4),
+          TextField(controller: name, maxLength: CityReport.maxName,
+            decoration: InputDecoration(labelText: 'نام شما (اختیاری)', helperMaxLines: 2,
+              helperText: online ? null : 'شماره سیم‌کارت و نام شما برای پیگیری به مسئولان می‌رسد.')),
           if (online) ...[
             const SizedBox(height: 6),
             Align(alignment: AlignmentDirectional.centerStart, child: photo == null

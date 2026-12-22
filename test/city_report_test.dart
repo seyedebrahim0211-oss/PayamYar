@@ -32,6 +32,11 @@ void main() {
     expect(const CityReport(category: 'سایر', place: '', details: 'خراب است').problem, isNotNull);
     expect(_report.text, contains('خیابان امام'));
     expect(_report.text, isNot(contains('0912')));
+    expect(_report.text, isNot(contains('نام:')));
+    expect(_report.toJson().containsKey('name'), isFalse);
+    const named = CityReport(category: 'سایر', place: 'خیابان امام', details: 'خراب است', name: ' علی\nرضایی ');
+    expect(named.text, contains('\nنام: علی رضایی\nشرح: خراب است'));
+    expect(named.toJson()['name'], 'علی رضایی');
     const located = CityReport(category: 'سایر', place: '', details: 'خراب است',
       location: CityLocation(35.699738, 51.338097));
     expect(located.problem, isNull);

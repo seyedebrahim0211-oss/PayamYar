@@ -35,16 +35,18 @@ class CityReport {
     'آسفالت و چالهٔ معبر', 'روشنایی', 'زباله و نظافت', 'آب‌گرفتگی و جوی',
     'فضای سبز', 'تابلو و ترافیک', 'سایر',
   ];
-  static const maxPlace = 150, maxDetails = 500;
+  static const maxPlace = 150, maxDetails = 500, maxName = 60;
 
   final String category;
   final String place;
   final String details;
   /// Optional and used only by the internet report; an SMS already shows its sender.
   final String phone;
+  /// Optional; shown to the officials who follow the report up.
+  final String name;
   final CityLocation? location;
   const CityReport({required this.category, required this.place, required this.details,
-    this.phone = '', this.location});
+    this.phone = '', this.name = '', this.location});
 
   /// First problem the user must fix, or null when the report can be sent.
   String? get problem {
@@ -62,12 +64,16 @@ class CityReport {
     'نوع: $category',
     if (place.trim().isNotEmpty) 'محل: ${place.trim()}',
     if (location != null) 'نقشه: ${location!.link}',
+    if (_name.isNotEmpty) 'نام: $_name',
     'شرح: ${details.trim()}',
   ].join('\n');
+
+  String get _name => name.trim().replaceAll(RegExp(r'\s+'), ' ');
 
   Map<String, Object> toJson() => {
     'category': category, 'place': place.trim(), 'details': details.trim(),
     'phone': CityReportService.cleanNumber(phone),
+    if (_name.isNotEmpty) 'name': _name,
     if (location != null) ...{'lat': location!.lat, 'lng': location!.lng},
   };
 }
