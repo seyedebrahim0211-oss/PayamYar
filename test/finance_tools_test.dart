@@ -178,11 +178,11 @@ void main() {
     expect(password, '12345678');
   });
 
-  testWidgets('the 137 page itself says it is a trial', (tester) async {
+  testWidgets('the 137 page names the municipality', (tester) async {
     final store = AppStore();
     await tester.pumpWidget(MaterialApp(home: CityReportScreen(store: store)));
     await tester.pump();
-    expect(find.text('سامانه ۱۳۷ شهرداری (آزمایشی)'), findsOneWidget);
+    expect(find.text('سامانه ۱۳۷ شهرداری بشرویه'), findsOneWidget);
     store.dispose();
   });
 }

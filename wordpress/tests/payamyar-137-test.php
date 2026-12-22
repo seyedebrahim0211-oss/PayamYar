@@ -2,8 +2,17 @@
 // Run: php wordpress/tests/payamyar-137-test.php — checks the plugin's own logic without WordPress.
 define('ABSPATH', __DIR__);
 $uploads = sys_get_temp_dir() . '/py137-' . bin2hex(random_bytes(6));
-function add_action() {}
+$hooks = [];
+$log = [];
+function add_action($hook, $f) { global $hooks; $hooks[$hook][] = $f; }
+function do_action($hook, ...$args) { global $log; $log[] = [$hook, $args]; }
+function wp_schedule_single_event($at, $hook, $args) { global $log; $log[] = [$at > time() + 60 ? 'later' : 'now', $args]; }
+function wp_clear_scheduled_hook($hook, $args) { global $log; $log[] = ['cleared', $args]; }
+function spawn_cron() { global $log; $log[] = ['cron', []]; }
+define('MINUTE_IN_SECONDS', 60);
 function add_filter() {}
+$options = [];
+function get_option($n, $d = false) { global $options; return $options[$n] ?? $d; }
 function sanitize_textarea_field($v) { return trim(strip_tags($v)); }
 function sanitize_text_field($v) { return trim(preg_replace('/[\r\n\t ]+/', ' ', strip_tags($v))); }
 function trailingslashit($v) { return rtrim($v, '/') . '/'; }
@@ -21,6 +30,50 @@ check(py137_location(new Fake(['lat' => 35.6997381, 'lng' => 51.338097])) === [3
 check(abs(py137_meters([35.7, 51.3], [35.7009, 51.3]) - 100) < 2, 'distance in metres');
 check(py137_place_key('سایر', 'خیابان امام، پلاک 2') === py137_place_key('سایر', 'خيابان  امام پلاک 2'), 'spelling variants are one place');
 check(count(py137_recipients("bale:12345\neitaa:my_channel\nhttp://evil\nbale:12345")) === 2, 'recipients');
+
+// The exact text the app sends (CityReport.text), also with its lines joined by the panel.
+$sms = "گزارش ۱۳۷\nنوع: روشنایی\nمحل: خیابان امام، کوچه ۲\nنقشه: https://maps.google.com/?q=33.86832,57.42891\nنام: علی رضایی\nشرح: چراغ سوخته است\nنزدیک پل";
+$r = py137_parse_sms($sms);
+check($r['category'] === 'روشنایی' && $r['place'] === 'خیابان امام، کوچه ۲' && $r['location'] === [33.86832, 57.42891], 'an app SMS is read');
+check($r['name'] === 'علی رضایی', 'the sender name is read');
+check(py137_parse_sms('137 چاله بزرگ جلوی مدرسه')['name'] === '', 'the name is optional');
+check([py137_phone('989121234567'), py137_phone('+98 912 123 4567'), py137_phone('۰۹۱۲۱۲۳۴۵۶۷')] === array_fill(0, 3, '09121234567'), 'sender numbers are shown as dialled');
+check(py137_phone(['x']) === '', 'a malformed sender is refused');
+check(py137_bale_chats(['ok' => true, 'result' => [
+    ['message' => ['chat' => ['id' => 42, 'first_name' => 'علی', 'last_name' => 'رضایی']]],
+    ['message' => ['chat' => ['id' => 42, 'first_name' => 'علی', 'last_name' => 'رضایی']]],
+    ['callback_query' => []]]]) === [['42', 'علی رضایی']], 'each bot contact is listed once');
+check(py137_bale_chats(['ok' => false]) === null, 'a refused token is not an empty list');
+check($r['details'] === "چراغ سوخته است\nنزدیک پل", 'the whole description is kept');
+check(py137_parse_sms(str_replace('گزارش ۱۳۷', 'گزارش ۱۳۷ (آزمایشی)', $sms)) === $r, 'the text of app 3.1 is still read');
+$joined = py137_parse_sms(str_replace("\n", ' ', $sms));
+check([$joined['category'], $joined['place'], $joined['location']] === [$r['category'], $r['place'], $r['location']], 'joined lines are read the same');
+check(py137_parse_sms('137 چاله بزرگ جلوی مدرسه')['details'] === 'چاله بزرگ جلوی مدرسه', 'free text after 137');
+check(py137_parse_sms('تست خرابی روشنایی 137')['details'] === 'تست خرابی روشنایی', 'the number may come last');
+check(py137_parse_sms('چاله جلوی مدرسه ۱۳۷.')['details'] === 'چاله جلوی مدرسه', 'Persian digits last');
+foreach (['کد شما 55137', 'پلاک 137 خیابان امام', 'خوب 137', '137'] as $other) {
+    check(py137_parse_sms($other) === null, 'not a report: ' . $other);
+}
+check(py137_parse_sms("گزارش 137\nنوع: چیز دیگر\nشرح: توضیح کافی")['category'] === 'سایر', 'an unknown kind becomes other');
+foreach (['سلام، ممنون از پیام شما', '1370000 تومان واریز شد', '137', 'لغو', ''] as $other) {
+    check(py137_parse_sms($other) === null, 'another message is ignored: ' . $other);
+}
+check(py137_parse_sms("گزارش ۱۳۷\nنقشه: https://maps.google.com/?q=95,57\nشرح: توضیح کافی")['location'] === null, 'an impossible SMS location is dropped');
+
+py137_queue(7);
+check($log === [['now', [7, 1]], ['cron', []]], 'without a way to finish the reply, WP-Cron forwards');
+$log = [];
+eval('function litespeed_finish_request() { global $log; $log[] = ["replied", []]; }');
+py137_queue(8);
+check($log === [['later', [8, 1]]], 'the messenger is not contacted before the reply');
+end($hooks['shutdown'])();
+check($log === [['later', [8, 1]], ['replied', []], ['py137_forward', [8, 1]], ['cleared', [8, 1]]], 'forwarded right after the reply, then the backup is dropped');
+
+$options['hb_settings'] = ['bale_token' => '123456789:AbCdEf'];
+$own = ['bale_token' => '', 'eitaa_token' => 'e', 'site_bale' => 0];
+check(py137_token('bale', $own) === '', 'the site bot is not used unless chosen');
+check(py137_token('bale', ['site_bale' => 1] + $own) === '123456789:AbCdEf', 'the site bot is used when chosen');
+check(py137_token('bale', ['site_bale' => 1, 'bale_token' => 'mine'] + $own) === 'mine', 'an own token wins');
 
 $image = imagecreatetruecolor(40, 30);
 ob_start(); imagejpeg($image); $jpeg = ob_get_clean() . '<?php evil();';
