@@ -289,20 +289,20 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     final problem = report.problem;
     if (problem != null) { _notice(problem); return; }
     FocusManager.instance.primaryFocus?.unfocus();
+    await (online ? _whileBusy(_sendOnline) : _sendSms());
+  }
+
+  Future<T> _whileBusy<T>(Future<T> Function() work) async {
     setState(() => busy = true);
     try {
-      if (online) {
-        await _sendOnline();
-      } else {
-        await _sendSms();
-      }
+      return await work();
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   Future<void> _sendSms() async {
-    if (number.isEmpty) await _loadConfig();
+    if (number.isEmpty) await _whileBusy(_loadConfig);
     if (!mounted) return;
     if (number.isEmpty) {
       _notice('برای بار اول یک لحظه اینترنت را روشن کنید تا شماره سامانه دریافت شود؛ بعد از آن بدون اینترنت هم کار می‌کند.');
@@ -331,7 +331,8 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
       ],
     ));
     if (confirmed != true || !mounted) return;
-    final pending = await widget.store.send(to, text, exactBody: true);
+    // Nothing is being sent while the dialog waits for an answer, so it shows no spinner.
+    final pending = await _whileBusy(() => widget.store.send(to, text, exactBody: true));
     if (!mounted || (pending == null && widget.store.android)) return; // The reason was already shown.
     // «گزارش‌های من» shows the undo window and the real sent/delivered state.
     setState(_clearForm);
