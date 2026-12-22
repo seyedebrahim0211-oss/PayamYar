@@ -107,10 +107,14 @@ class SmsBridge {
   static Future<int> loadAll(int generation) async =>
     await _channel.invokeMethod<int>('loadAllMessages', {'generation': generation}) ?? 0;
 
+  /// Invisible direction marks and joiners that phone books and web pages put around
+  /// numbers; they made a correct-looking number "invalid".
+  static final _invisible = RegExp(r'[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]');
+
   static String normalizeNumber(String value) {
     const persian = '۰۱۲۳۴۵۶۷۸۹';
     const arabic = '٠١٢٣٤٥٦٧٨٩';
-    return value.split('').map((c) {
+    return value.replaceAll(_invisible, '').split('').map((c) {
       final p = persian.indexOf(c);
       if (p >= 0) return p.toString();
       final a = arabic.indexOf(c);

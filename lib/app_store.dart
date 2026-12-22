@@ -202,7 +202,9 @@ class AppStore extends ChangeNotifier {
         }
         _scheduleSendPoll();
       } catch (_) { /* A queue read failure must not block the inbox. */ }
-      unawaited(checkForUpdate());
+      unawaited(checkForUpdate().then((found) async {
+        if (found) await _resumeInstallAfterRestart();
+      }));
     } else {
       await localLists;
       messages = _sample();
@@ -345,6 +347,7 @@ class AppStore extends ChangeNotifier {
       final state = await SmsBridge.installUpdate(info.url, sha256: info.sha256, size: info.sizeBytes);
       if (state == 'needs_permission') {
         updatePermissionPending = true;
+        await _rememberPendingInstall(true);
         onNotice?.call('مجوز نصب را برای پیام‌یار فعال کنید؛ پس از بازگشت، دریافت و نصب خودکار ادامه می‌یابد.');
       } else if (state == 'installing') {
         updatePermissionPending = false;
@@ -368,6 +371,7 @@ class AppStore extends ChangeNotifier {
       return;
     }
     updatePermissionPending = false;
+    await _rememberPendingInstall(false);
     try {
       if (await SmsBridge.canInstallUpdate()) {
         onNotice?.call('مجوز نصب فعال شد. دریافت امن به‌روزرسانی ادامه پیدا می‌کند.');
@@ -378,6 +382,31 @@ class AppStore extends ChangeNotifier {
     } catch (_) {
       onNotice?.call('بررسی مجوز نصب انجام نشد؛ دوباره به‌روزرسانی را امتحان کنید.');
     }
+  }
+
+  static const _pendingInstallKey = 'update_install_requested_at';
+
+  /// Android may kill the app while the user is in the "install unknown apps" screen, so
+  /// the request to continue must survive a restart.
+  Future<void> _rememberPendingInstall(bool value) async {
+    final p = await SharedPreferences.getInstance();
+    if (value) {
+      await p.setInt(_pendingInstallKey, DateTime.now().millisecondsSinceEpoch);
+    } else {
+      await p.remove(_pendingInstallKey);
+    }
+  }
+
+  Future<void> _resumeInstallAfterRestart() async {
+    final p = await SharedPreferences.getInstance();
+    final at = p.getInt(_pendingInstallKey);
+    if (at == null) return;
+    final age = DateTime.now().millisecondsSinceEpoch - at;
+    if (age < 0 || age > const Duration(minutes: 10).inMilliseconds) {
+      return _rememberPendingInstall(false);
+    }
+    updatePermissionPending = true;
+    await resumePendingUpdate();
   }
 
   void dismissUpdate() {
@@ -889,13 +918,17 @@ class AppStore extends ChangeNotifier {
     } on PlatformException catch (e) {
       onNotice?.call(e.message ?? 'ارسال ممکن نشد.');
       return null;
+    } catch (_) {
+      // Any other failure must also release the caller's "sending" state.
+      onNotice?.call('ارسال ممکن نشد؛ متن پیام حفظ شد.');
+      return null;
     }
   }
 
   Future<bool> undo(PendingSend p) async {
     // A native error must not escape: callers would be left stuck in "sending".
     bool ok;
-    try { ok = await SmsBridge.cancel(p.id); } on PlatformException { ok = false; }
+    try { ok = await SmsBridge.cancel(p.id); } catch (_) { ok = false; }
     if (ok) {
       pendingSends.remove(p);
       notifyListeners();

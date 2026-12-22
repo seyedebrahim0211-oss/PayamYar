@@ -193,9 +193,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final text = input.text.trim();
     if (text.isEmpty || sending) return;
     setState(() => sending = true);
-    final pending = await store.send(widget.address, text, scheduledAt: scheduledAt);
+    PendingSend? pending;
+    try {
+      pending = await store.send(widget.address, text, scheduledAt: scheduledAt);
+    } finally {
+      // An unexpected error must never leave the send button spinning forever.
+      if (mounted) setState(() => sending = false);
+    }
     if (!mounted) return;
-    setState(() => sending = false);
     if (pending != null || !store.android) {
       if (input.text.trim() == text) input.clear();
       HapticFeedback.selectionClick();

@@ -153,7 +153,14 @@ class ReportResult {
       balances: const [], months: const [], counts: {for (final c in MessageCategory.values) c: 0},
       periods: const {}, total: 0);
 
-  int get totalBalance => FinanceLogic.totalBalance(balances);
+  /// Accounts that belong in the total; [choices] are the user's own include/exclude marks.
+  Iterable<AccountBalance> countedBalances([Set<String> choices = const {}]) {
+    final now = builtAt ?? DateTime.now();
+    return balances.where((b) => FinanceLogic.counts(b, now, choices));
+  }
+
+  int totalFor(Set<String> choices) => FinanceLogic.totalBalance(countedBalances(choices));
+  int get totalBalance => totalFor(const {});
 }
 
 /// Common Persian filler words that say nothing about what people talk about.
@@ -247,15 +254,25 @@ ReportResult buildReportAt(List<MessageRecord> messages, DateTime now) {
   }
 
   final bankMessages = <MessageRecord>[];
+  final seenBankSms = <String, DateTime>{};
   final oneYear = now.subtract(const Duration(days: 365));
   final twoYears = now.subtract(const Duration(days: 730));
   for (final m in messages) {
     final category = MessageLogic.category(m);
     counts[category] = counts[category]! + 1;
     if (!m.outgoing && category == MessageCategory.banking) bankMessages.add(m);
+    // Networks sometimes deliver the same bank SMS twice; count its money once.
+    var repeated = false;
+    if (!m.outgoing && category == MessageCategory.banking && m.date.isAfter(twoYears)) {
+      final text = '${m.sender}\n${m.body}';
+      final before = seenBankSms[text];
+      repeated = before != null && before.difference(m.date).abs() <= const Duration(minutes: 10) &&
+          FinanceLogic.identifiesTransaction(m);
+      seenBankSms[text] = m.date;
+    }
     if (!m.date.isAfter(twoYears)) continue;
     FinanceEntry? entry;
-    if (category == MessageCategory.banking && !m.outgoing) {
+    if (category == MessageCategory.banking && !m.outgoing && !repeated) {
       entry = FinanceLogic.parseBankMessage(m);
       if (entry != null) {
         if (m.date.isAfter(oneYear)) yearEntries.add(entry);
@@ -270,7 +287,6 @@ ReportResult buildReportAt(List<MessageRecord> messages, DateTime now) {
     final weekday = (m.date.weekday + 1) % 7; // Saturday = 0
     final isOtp = m.date.isAfter(oneYear) && !m.outgoing && MessageLogic.otp(m.body) != null;
     final isScam = m.date.isAfter(oneYear) && !m.outgoing && MessageLogic.suspicious(m.body);
-    String? bankName;
     List<String>? tokens;
     for (final p in ReportPeriod.values) {
       final a = acc[p]!;
@@ -315,7 +331,7 @@ ReportResult buildReportAt(List<MessageRecord> messages, DateTime now) {
         }
       }
       if (entry != null) {
-        final bank = bankName ??= FinanceLogic.bankOf(m.sender, m.body);
+        final bank = entry.bank;
         final slot = a.banks[bank] ??= [0, 0, 0];
         if (entry.kind == FinanceKind.deposit) {
           a.deposits += entry.amountTomans;
@@ -497,7 +513,7 @@ List<Insight> buildInsights(PeriodInsight p, ReportPeriod period, {String Functi
 
 /// Plain-text report for sharing (messenger, e-mail, notes).
 String reportAsText(ReportResult r, PeriodInsight p, ReportPeriod period, {required String Function(String key) nameOf,
-    required String Function(int tomans) money}) {
+    required String Function(int tomans) money, Set<String> balanceChoices = const {}}) {
   final b = StringBuffer();
   String fa(Object v) => Jalali.digits(v);
   final now = r.builtAt ?? DateTime.now();
@@ -519,7 +535,12 @@ String reportAsText(ReportResult r, PeriodInsight p, ReportPeriod period, {requi
   for (final bank in p.banks.take(6)) {
     b.writeln('   • ${bank.bank}: +${money(bank.deposits)} / -${money(bank.withdrawals)}');
   }
-  if (r.balances.isNotEmpty) b.writeln('🏦 جمع آخرین موجودی‌ها: ${money(r.totalBalance)}');
+  if (r.balances.isNotEmpty) {
+    b.writeln('🏦 جمع موجودی حساب‌ها: ${money(r.totalFor(balanceChoices))}');
+    for (final a in r.countedBalances(balanceChoices).take(12)) {
+      b.writeln('   • ${a.bank}${a.lastFour == null ? '' : ' ••••${fa(a.lastFour!)}'}: ${money(a.currentTomans)}');
+    }
+  }
   if (p.topContacts.isNotEmpty) {
     b.writeln('');
     b.writeln('👥 پرپیام‌ترین‌ها:');
@@ -549,7 +570,7 @@ List<List<String>> transactionsAsRows(List<FinanceEntry> entries) => [
           return [
             '${j[0]}/${j[1].toString().padLeft(2, '0')}/${j[2].toString().padLeft(2, '0')}',
             '${e.date.hour.toString().padLeft(2, '0')}:${e.date.minute.toString().padLeft(2, '0')}',
-            FinanceLogic.bankOf(e.sender, ''),
+            e.bank,
             e.kind == FinanceKind.deposit ? 'واریز' : 'برداشت',
             '${e.amountTomans}',
           ];

@@ -62,6 +62,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private var defaultResult: MethodChannel.Result? = null
     private lateinit var channel: MethodChannel
     private var contacts: ContactsChannel? = null
+    private var location: LocationChannel? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private val observer = object : ContentObserver(handler) {
@@ -158,10 +159,11 @@ open class MainActivity : FlutterFragmentActivity() {
         super.configureFlutterEngine(flutterEngine)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir.honarmardomi.payamyar/sms")
         contacts = ContactsChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        location = LocationChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         VaultChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
-        // Resume only untouched persisted recipients after process restart.
+        // Resume only untouched persisted messages after process restart or force-stop.
         // Run off the UI thread: hundreds of encrypted queue rows can exist.
-        worker.execute { runCatching { SmsCore.recoverBulk(applicationContext) } }
+        worker.execute { runCatching { SmsCore.resume(applicationContext) } }
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "biometricAvailable" -> result.success(BiometricManager.from(this)
@@ -399,9 +401,10 @@ open class MainActivity : FlutterFragmentActivity() {
                                     channel.invokeMethod("updateProgress", mapOf("percent" to p, "done" to done, "total" to total))
                                 }
                             }
+                            // Reading the certificates of a 60 MB file would freeze the screen.
+                            AppUpdater.validateUpgrade(this, apk)
                             runOnUiThread {
                                 try {
-                                    AppUpdater.validateUpgrade(this, apk)
                                     AppUpdater.install(this, apk)
                                     result.success("installing")
                                 }
@@ -433,7 +436,13 @@ open class MainActivity : FlutterFragmentActivity() {
                 "takeComposeIntent" -> {
                     val data = intent
                     val address = data.data?.takeIf { it.scheme in setOf("sms", "smsto", "mms", "mmsto") }
-                        ?.schemeSpecificPart?.substringBefore('?')?.take(80).orEmpty()
+                        ?.schemeSpecificPart?.substringBefore('?')
+                        // Cut only between recipients: half a phone number is a wrong recipient.
+                        ?.let { if (it.length <= 2000) it else it.take(2000).substringBeforeLast(',', "") }.orEmpty()
+                    // RFC 5724 links carry the text in the URI: sms:0912…?body=…
+                    val linkBody = data.data?.encodedSchemeSpecificPart?.substringAfter('?', "").orEmpty()
+                        .split('&').firstOrNull { it.startsWith("body=") }
+                        ?.let { Uri.decode(it.removePrefix("body=")) }.orEmpty()
                     val open = data.getStringExtra("open_address")
                         ?.takeIf { java.security.MessageDigest.isEqual(
                             data.getStringExtra("open_token").orEmpty().toByteArray(),
@@ -461,7 +470,7 @@ open class MainActivity : FlutterFragmentActivity() {
                     }
                     result.success(if (open != null) mapOf("open" to open)
                         else if (data.action == Intent.ACTION_SENDTO) mapOf("to" to address,
-                            "body" to (data.getStringExtra("sms_body") ?: "").take(2000))
+                            "body" to (data.getStringExtra("sms_body") ?: linkBody).take(2000))
                         else if (shared != null) mapOf("to" to "", "body" to shared)
                         else null)
                     intent = Intent(this, MainActivity::class.java)
@@ -491,12 +500,7 @@ open class MainActivity : FlutterFragmentActivity() {
                             "queueSms" -> SmsCore.queue(this, call.argument<String>("to").orEmpty(),
                                 call.argument<String>("body").orEmpty(), call.argument<Int>("subscriptionId") ?: -1,
                                 (call.argument<Number>("delayMs")?.toLong() ?: 5000L), call.argument<Boolean>("group") == true,
-                                call.argument<Number>("groupTime")?.toLong()).also { id ->
-                                    // The alarm owns scheduled sends, even after the UI is closed.
-                                    // Only the short five-second undo gets a foreground fallback.
-                                    val delay = call.argument<Number>("delayMs")?.toLong() ?: 5000L
-                                    if (delay <= 10000L && call.argument<Boolean>("group") != true) handler.postDelayed({ worker.execute { SmsCore.dispatch(this, id) } }, delay + 100L)
-                                }
+                                call.argument<Number>("groupTime")?.toLong())
                             "cancelSms" -> SmsCore.cancel(this, call.argument<String>("requestId").orEmpty())
                             "sendStates" -> call.argument<List<String>>("ids").orEmpty()
                                 .take(500).associateWith { SmsCore.status(this, it) }
@@ -719,6 +723,7 @@ open class MainActivity : FlutterFragmentActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         contacts?.onPermissionResult(requestCode)
+        if (location?.onPermissionResult(requestCode) == true) return
         observeMessages()
         if (requestCode == 2104) {
             permissionResult?.success(permissionMap())
@@ -728,5 +733,5 @@ open class MainActivity : FlutterFragmentActivity() {
     }
     private fun has(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); channel.invokeMethod("composeIntent", null) }
-    override fun onDestroy() { if (observing) contentResolver.unregisterContentObserver(observer); super.onDestroy() }
+    override fun onDestroy() { location?.stop(); if (observing) contentResolver.unregisterContentObserver(observer); super.onDestroy() }
 }

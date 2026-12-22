@@ -206,7 +206,13 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: widget.lock,
         builder: (context, _) => Stack(children: [
-          widget.child,
+          // Covering the pixels is not enough: a screen reader, an accessibility service or a
+          // hardware keyboard could still reach the chats behind the PIN screen.
+          ExcludeSemantics(
+            excluding: widget.lock.locked || !widget.lock.loaded,
+            child: ExcludeFocus(
+              excluding: widget.lock.locked || !widget.lock.loaded,
+              child: widget.child)),
           // Until the lock state is read, cover the app so private chats never flash on screen.
           if (!widget.lock.loaded)
             Positioned.fill(child: ColoredBox(color: Theme.of(context).scaffoldBackgroundColor)),

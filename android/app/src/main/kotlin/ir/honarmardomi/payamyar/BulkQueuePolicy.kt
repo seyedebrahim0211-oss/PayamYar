@@ -51,6 +51,35 @@ internal object BulkQueuePolicy {
         else -> "send_unconfirmed"
     }
 
+    /** A clock moved backwards must not keep the gate closed until that time returns. */
+    fun gateExpired(startedAt: Long, now: Long): Boolean =
+        startedAt > now || now - startedAt >= ACK_TIMEOUT_MS
+
+    /** The longest legitimate pause is five minutes; anything later is a clock change. */
+    fun saneNextAt(nextAt: Long, now: Long): Long =
+        if (nextAt > now + 10 * 60_000L) now else nextAt
+
+    /** True when the gate holds a message that was never attempted or was cancelled.
+     *  Waiting for a radio outcome there would stall every remaining recipient. */
+    fun releaseWithoutOutcome(status: String): Boolean =
+        status == "queued" || !isSettled(afterTimeout(status))
+
+    const val STALE_ATTEMPT_MS = 120_000L
+    fun staleAttempt(attemptedAt: Long, now: Long): Boolean =
+        attemptedAt > now || now - attemptedAt >= STALE_ATTEMPT_MS
+
+    enum class Recovery { ARM, SEND, EXPIRE }
+    const val LATE_SEND_LIMIT_MS = 60 * 60_000L
+
+    /** Single message found in the durable queue after a restart. A late one is sent only
+     *  while it is still timely; an old one is handed back to the user, never sent silently. */
+    fun recoverSingle(due: Long, now: Long, scheduled: Boolean, afterBoot: Boolean): Recovery = when {
+        afterBoot -> if (scheduled && due > now + 5_000L) Recovery.ARM else Recovery.EXPIRE
+        due > now -> Recovery.ARM
+        now - due <= LATE_SEND_LIMIT_MS -> Recovery.SEND
+        else -> Recovery.EXPIRE
+    }
+
     /** None of these statuses authorize a retry of the *same* attempted SMS. */
     fun canAutomaticallyRetryAttempted(status: String): Boolean = false
 }

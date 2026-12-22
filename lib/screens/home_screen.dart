@@ -24,6 +24,7 @@ import 'widgets.dart';
 import 'dialect_card.dart';
 import 'message_collection.dart';
 import 'whats_new_card.dart';
+import 'city_report_screen.dart';
 
 class HomeShell extends StatefulWidget {
   final AppStore store;
@@ -622,7 +623,9 @@ class _ConversationsPageState extends State<ConversationsPage> {
                   ]),
             ],
           ),
-          body: GestureDetector(
+          body: Column(children: [
+            if (!widget.archive) CityReportCard(store: store),
+            Expanded(child: GestureDetector(
             behavior: HitTestBehavior.translucent,
             // Register the horizontal recogniser only when the user opted in; an always-on
             // detector competes with vertical scrolling and swallows diagonal flicks.
@@ -788,7 +791,8 @@ class _ConversationsPageState extends State<ConversationsPage> {
               ),
             ]),
             ),
-          ),
+            )),
+          ]),
         );
       },
     );

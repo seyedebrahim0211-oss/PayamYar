@@ -9,7 +9,7 @@ class Conversation {
 }
 
 class ConversationLogic {
-  static final _spaces = RegExp(r'[\s()-]');
+  static final _spaces = RegExp(r'[\s()\-\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]');
   // Iranian mobile in any common form: +98912…, 0098912…, 98912… or 912… all map
   // to 0912…, so one contact never splits into several conversations.
   static final _iranMobile = RegExp(r'^(\+98|0098|98)?9\d{9}$');

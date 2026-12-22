@@ -93,4 +93,37 @@ class BulkQueuePolicyTest {
         assertEquals(45_000L, BulkQueuePolicy.ACK_TIMEOUT_MS)
         assertFalse(BulkQueuePolicy.canAutomaticallyRetryAttempted("delivery_failed"))
     }
+
+    @Test fun cancelledOrUnknownGateDoesNotStallTheRemainingRecipients() {
+        for (status in listOf("queued", "cancelled", "cancelled_after_restart", "unknown"))
+            assertTrue(status, BulkQueuePolicy.releaseWithoutOutcome(status))
+        for (status in listOf("pending", "accepted_by_radio", "send_unconfirmed", "send_failed:x"))
+            assertFalse(status, BulkQueuePolicy.releaseWithoutOutcome(status))
+    }
+
+    @Test fun movingTheClockBackDoesNotFreezeTheQueue() {
+        val now = 1_000_000_000L
+        assertTrue(BulkQueuePolicy.gateExpired(now + 3_600_000L, now))
+        assertFalse(BulkQueuePolicy.gateExpired(now - 1_000L, now))
+        assertTrue(BulkQueuePolicy.gateExpired(now - 45_000L, now))
+        assertEquals(now, BulkQueuePolicy.saneNextAt(now + 3_600_000L, now))
+        assertEquals(now + 300_000L, BulkQueuePolicy.saneNextAt(now + 300_000L, now))
+    }
+
+    @Test fun restartSendsOnlyTimelyMessagesAndNeverDropsOneSilently() {
+        val now = 1_000_000_000L
+        fun plan(due: Long, scheduled: Boolean, boot: Boolean) =
+            BulkQueuePolicy.recoverSingle(due, now, scheduled, boot)
+        assertEquals(BulkQueuePolicy.Recovery.ARM, plan(now + 60_000L, true, false))
+        assertEquals(BulkQueuePolicy.Recovery.SEND, plan(now - 60_000L, false, false))
+        assertEquals(BulkQueuePolicy.Recovery.EXPIRE, plan(now - 7_200_000L, true, false))
+        assertEquals(BulkQueuePolicy.Recovery.ARM, plan(now + 60_000L, true, true))
+        assertEquals(BulkQueuePolicy.Recovery.EXPIRE, plan(now - 60_000L, true, true))
+        assertEquals(BulkQueuePolicy.Recovery.EXPIRE, plan(now + 3_000L, false, true))
+    }
+
+    @Test fun missingRadioCallbackSettlesAfterTwoMinutes() {
+        assertFalse(BulkQueuePolicy.staleAttempt(1_000L, 60_000L))
+        assertTrue(BulkQueuePolicy.staleAttempt(1_000L, 121_000L))
+    }
 }

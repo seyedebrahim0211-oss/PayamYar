@@ -1,3 +1,5 @@
+import 'bank_catalog.dart';
+
 enum MessageCategory { personal, banking, service, advertising }
 
 /// Phishing assessment of one message: [score] ≥ 2 is shown as a warning.
@@ -48,7 +50,7 @@ class MessageLogic {
   static MessageCategory category(MessageRecord m) {
     // Many bank gateways send Arabic ي/ك (e.g. «واريز ... ريال»); fold them first.
     final s = ('${m.sender} ${m.body}').toLowerCase().replaceAll('ي', 'ی').replaceAll('ك', 'ک');
-    if (_banking.hasMatch(s)) return MessageCategory.banking;
+    if (_banking.hasMatch(s) || BankCatalog.nameOf(m.sender) != null) return MessageCategory.banking;
     if (_advertising.hasMatch(s)) return MessageCategory.advertising;
     if (_service.hasMatch(s)) return MessageCategory.service;
     return MessageCategory.personal;
