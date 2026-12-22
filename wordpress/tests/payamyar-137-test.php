@@ -41,6 +41,11 @@ check($r['details'] === "چراغ سوخته است\nنزدیک پل", 'the whol
 $joined = py137_parse_sms(str_replace("\n", ' ', $sms));
 check([$joined['category'], $joined['place'], $joined['location']] === [$r['category'], $r['place'], $r['location']], 'joined lines are read the same');
 check(py137_parse_sms('137 چاله بزرگ جلوی مدرسه')['details'] === 'چاله بزرگ جلوی مدرسه', 'free text after 137');
+check(py137_parse_sms('تست خرابی روشنایی 137')['details'] === 'تست خرابی روشنایی', 'the number may come last');
+check(py137_parse_sms('چاله جلوی مدرسه ۱۳۷.')['details'] === 'چاله جلوی مدرسه', 'Persian digits last');
+foreach (['کد شما 55137', 'پلاک 137 خیابان امام', 'خوب 137', '137'] as $other) {
+    check(py137_parse_sms($other) === null, 'not a report: ' . $other);
+}
 check(py137_parse_sms("گزارش 137\nنوع: چیز دیگر\nشرح: توضیح کافی")['category'] === 'سایر', 'an unknown kind becomes other');
 foreach (['سلام، ممنون از پیام شما', '1370000 تومان واریز شد', '137', 'لغو', ''] as $other) {
     check(py137_parse_sms($other) === null, 'another message is ignored: ' . $other);

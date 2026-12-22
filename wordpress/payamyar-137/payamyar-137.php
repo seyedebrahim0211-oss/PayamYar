@@ -2,7 +2,7 @@
 /**
  * Plugin Name: PayamYar 137 (Trial)
  * Description: دریافت گزارش‌های آزمایشی سامانه ۱۳۷ از پیام‌یار و ارسال آن به بله و ایتا برای افرادی که مدیر تعیین می‌کند.
- * Version: 0.3.0
+ * Version: 0.3.1
  * Requires at least: 5.8
  * Requires PHP: 7.4
  */
@@ -303,8 +303,13 @@ function py137_digits($text) {
 /** Reads the app's SMS report, or free text starting with "137". Null for any other message. */
 function py137_parse_sms($text) {
     $text = trim(mb_substr(sanitize_textarea_field($text), 0, 1500));
-    if (!preg_match('/^(?:گزارش\s*)?(?:137|۱۳۷|١٣٧)(?![0-9۰-۹٠-٩])(?:\s*\(آزمایشی\))?[\s:،\-]*/u', $text, $m)) { return null; }
-    $rest = trim(substr($text, strlen($m[0])));
+    if (!preg_match('/^(?:گزارش\s*)?(?:137|۱۳۷|١٣٧)(?![0-9۰-۹٠-٩])(?:\s*\(آزمایشی\))?[\s:،\-]*/u', $text, $m)) {
+        // In a right-to-left message people also type the number last: "... 137".
+        if (!preg_match('/^(.+?)[\s:،.\-]+(?:137|۱۳۷|١٣٧)[\s.!]*$/su', $text, $m)) { return null; }
+        $rest = trim($m[1]);
+    } else {
+        $rest = trim(substr($text, strlen($m[0])));
+    }
     // Panels may join the lines, so a field ends where the next label starts.
     $field = function ($name) use ($rest) {
         return preg_match('/(?:^|\s)' . $name . ':\s*(.*?)(?=\s(?:نوع|محل|نقشه|نام|شرح):|$)/su', $rest, $m)
@@ -548,7 +553,7 @@ function py137_settings_page() {
       <tr><th>اعلان گزارش پیامکی</th><td><label><input type="checkbox" name="sms_in" value="1" <?php checked($s['sms_in'], 1); ?>> پیامک‌های رسیده به این خط را به گیرندگان بله و ایتا بفرست</label>
         <?php if ($s['sms_in'] && $s['sms_key'] !== '') : ?>
         <p><input dir="ltr" readonly style="width:100%" onclick="this.select()" value="<?php echo esc_attr(rest_url('payamyar-137/v1/sms') . '?key=' . $s['sms_key'] . '&to=$TO$&from=$FROM$&body=$TEXT$'); ?>"></p>
-        <p class="description">این آدرس محرمانه را در پنل ملی پیامک، «تنظیمات ← انتقال ترافیک»، برای همین خط ثبت کنید. فقط پیامک‌هایی که با «گزارش ۱۳۷» یا «۱۳۷» شروع شوند ثبت می‌شوند. شماره فرستنده در پیام به گیرندگان می‌آید؛ فقط افراد مسئول را گیرنده کنید.</p>
+        <p class="description">این آدرس محرمانه را در پنل ملی پیامک، «تنظیمات ← انتقال ترافیک»، برای همین خط ثبت کنید. فقط پیامک‌هایی که با «گزارش ۱۳۷» یا «۱۳۷» شروع یا با «۱۳۷» تمام شوند ثبت می‌شوند. شماره فرستنده در پیام به گیرندگان می‌آید؛ فقط افراد مسئول را گیرنده کنید.</p>
         <label><input type="checkbox" name="new_sms_key" value="1"> ساخت آدرس تازه (آدرس قبلی از کار می‌افتد)</label>
         <?php endif; ?></td></tr>
       <tr><th>ربات بله سایت</th><td><label><input type="checkbox" name="site_bale" value="1" <?php checked($s['site_bale'], 1); ?>> اگر توکن زیر خالی است، از ربات بله‌ای که در تنظیمات سایت ثبت شده استفاده کن</label></td></tr>
