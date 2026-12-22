@@ -54,7 +54,7 @@ class CityReportCard extends StatelessWidget {
                 Text('گزارش خرابی شهری؛ پیامکی یا اینترنتی', maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
               ])),
-              Icon(Icons.push_pin_rounded, size: 16, color: scheme.primary),
+              Icon(Icons.push_pin_outlined, size: 16, color: scheme.primary),
             ]),
           ),
         ),
