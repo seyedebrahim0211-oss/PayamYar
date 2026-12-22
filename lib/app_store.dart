@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_channel.dart';
 import 'conversation_logic.dart';
 import 'conversation_folders.dart';
+import 'finance_alerts.dart';
 import 'finance_logic.dart';
 import 'group_sim_choice.dart';
 import 'message_logic.dart';
@@ -680,6 +681,7 @@ class AppStore extends ChangeNotifier {
       final result = await compute(buildReport, snapshot);
       final top = conversations.toList()..sort((a, b) => b.count.compareTo(a.count));
       if (_reportRevision == rev) _report = ReportData(rev, result, top.take(5).toList());
+      if (android && !loadingAll && _reportRevision == rev) unawaited(_financeAlerts(result));
     } catch (_) {
       // A failed report must never break the inbox; the next change retries.
     } finally {
@@ -689,6 +691,14 @@ class AppStore extends ChangeNotifier {
       if (_reportRevision != rev) _scheduleReport();
     }
     notifyListeners();
+  }
+
+  Future<void> _financeAlerts(ReportResult result) async {
+    try {
+      await FinanceAlerts.syncBills(result.bills);
+      final notice = await FinanceAlerts.check(result, DateTime.now());
+      if (notice != null && !_disposed) onNotice?.call(notice);
+    } catch (_) {/* A reminder problem must never affect the inbox. */}
   }
 
   // ───────────── backup ─────────────

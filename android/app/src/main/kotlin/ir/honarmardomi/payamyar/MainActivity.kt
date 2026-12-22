@@ -63,6 +63,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private lateinit var channel: MethodChannel
     private var contacts: ContactsChannel? = null
     private var location: LocationChannel? = null
+    private var smsBackup: SmsBackupChannel? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private val observer = object : ContentObserver(handler) {
@@ -160,6 +161,7 @@ open class MainActivity : FlutterFragmentActivity() {
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ir.honarmardomi.payamyar/sms")
         contacts = ContactsChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         location = LocationChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        smsBackup = SmsBackupChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         VaultChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         // Resume only untouched persisted messages after process restart or force-stop.
         // Run off the UI thread: hundreds of encrypted queue rows can exist.
@@ -294,6 +296,7 @@ open class MainActivity : FlutterFragmentActivity() {
                     } catch (_: Exception) { result.success(false) }
                 }
                 "birthdaysChanged" -> { worker.execute { try { Birthdays.schedule(this) } catch (_: Exception) { } }; result.success(null) }
+                "billsChanged" -> { worker.execute { runCatching { Bills.run(applicationContext) } }; result.success(null) }
                 "birthdaySendNow" -> worker.execute {
                     val ok = try { Birthdays.sendNow(this, call.argument<String>("id").orEmpty()) } catch (e: Exception) { false }
                     runOnUiThread { result.success(ok) }
@@ -698,6 +701,7 @@ open class MainActivity : FlutterFragmentActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (contacts?.onActivityResult(requestCode, resultCode, data) == true) return
+        if (smsBackup?.onActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode == 2110) {
             val result = contactResult ?: return
             contactResult = null

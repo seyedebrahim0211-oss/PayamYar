@@ -12,6 +12,7 @@ import '../message_search.dart';
 import '../report_logic.dart';
 import '../sms_bridge.dart';
 import 'birthdays_screen.dart';
+import 'finance_tools.dart';
 import 'widgets.dart';
 
 const _green = Color(0xFF2E9E6A);
@@ -290,6 +291,10 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               // ── smart analysis ──
               _InsightsCard(insights: buildInsights(p, period, nameOf: store.displayName, money: _money)),
               const SizedBox(height: 12),
+              BudgetCard(report: data, money: _money),
+              const SizedBox(height: 12),
+              BillsCard(store: store, bills: data.bills, money: _money),
+              const SizedBox(height: 12),
               // ── trend ──
               _Section(
                 title: 'روند پیام‌ها',
@@ -363,8 +368,15 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     ),
                     for (final b in byBank[bank]!)
                       _AccountRow(balance: b, money: _money, counted: countedKeys.contains(b.key),
-                        onCounted: (v) => _setCounted(b, v)),
+                        onCounted: (v) => _setCounted(b, v),
+                        onWrong: () => reportBankSample(context, store, bank: b.bank, sender: b.sender, body: b.body)),
                   ],
+                  for (final u in data.unread)
+                    Row(children: [
+                      Expanded(child: Text('موجودی پیامک ${u.bank} خوانده نشد.', style: TextStyle(fontSize: 12.5, color: scheme.error))),
+                      TextButton(onPressed: () => reportBankSample(context, store, bank: u.bank, sender: u.sender, body: u.body, unread: true),
+                        child: const Text('کمک به اصلاح')),
+                    ]),
                 ]),
               ),
               if (data.months.any((m) => m.deposits > 0 || m.withdrawals > 0)) ...[
@@ -976,7 +988,9 @@ class _AccountRow extends StatelessWidget {
   final String Function(int) money;
   final bool counted;
   final ValueChanged<bool> onCounted;
-  const _AccountRow({required this.balance, required this.money, required this.counted, required this.onCounted});
+  final VoidCallback onWrong;
+  const _AccountRow({required this.balance, required this.money, required this.counted, required this.onCounted,
+      required this.onWrong});
 
   @override
   Widget build(BuildContext context) {
@@ -1008,6 +1022,9 @@ class _AccountRow extends StatelessWidget {
                   style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
             if (!counted)
               Text('در جمع کل حساب نشده', style: TextStyle(fontSize: 11, color: scheme.error)),
+            TextButton(onPressed: onWrong,
+              style: TextButton.styleFrom(padding: EdgeInsets.zero, textStyle: Theme.of(context).textTheme.labelSmall),
+              child: const Text('این موجودی اشتباه است')),
           ]),
         ),
         const SizedBox(width: 7),

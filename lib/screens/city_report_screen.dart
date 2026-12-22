@@ -275,7 +275,7 @@ class _CityReportScreenState extends State<CityReportScreen> {
     if (problem != null) { _notice(problem); return; }
     var opened = false;
     try {
-      opened = await SmsBridge.shareText(report.text, subject: 'گزارش ۱۳۷', title: 'ارسال گزارش با بله، ایتا یا…');
+      opened = await SmsBridge.shareText(report.text, subject: 'گزارش ۱۳۷ (آزمایشی)', title: 'ارسال گزارش با بله، ایتا یا…');
     } catch (_) { /* Reported below. */ }
     if (!opened) _notice('اشتراک‌گذاری در دسترس نیست.');
   }
@@ -284,7 +284,7 @@ class _CityReportScreenState extends State<CityReportScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text(_title), actions: [
+      appBar: AppBar(title: const Text('$_title (آزمایشی)'), actions: [
         IconButton(tooltip: 'شماره دریافت گزارش پیامکی', icon: const Icon(Icons.tune_rounded),
           onPressed: busy ? null : _editNumber),
       ]),

@@ -837,6 +837,7 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 SmsCore.recover(context)
                 try { Birthdays.run(context) } catch (_: Exception) { }
+                try { Bills.run(context) } catch (_: Exception) { }
                 SmsCore.prune(context)
                 SmsCore.drainAndReschedule(context, 15 * 60_000L)
             } catch (_: Exception) {

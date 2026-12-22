@@ -77,6 +77,7 @@
         <receiver android:name=".QueueReceiver" android:exported="false"/>
         <receiver android:name=".NotifyActionReceiver" android:exported="false"/>
         <receiver android:name=".BirthdayReceiver" android:exported="false"/>
+        <receiver android:name=".BillReceiver" android:exported="false"/>
         <receiver android:name=".BootReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
         </receiver>

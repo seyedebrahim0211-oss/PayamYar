@@ -296,6 +296,11 @@ class SmsBridge {
     if (supported) await _channel.invokeMethod<void>('birthdaysChanged');
   }
 
+  /// Shows due bill reminders and arms the next one (see Bills.kt).
+  static Future<void> billsChanged() async {
+    if (supported) await _channel.invokeMethod<void>('billsChanged');
+  }
+
   /// Sends one birthday greeting immediately; false when it could not be sent.
   static Future<bool> birthdaySendNow(String id) async {
     if (!supported) return false;

@@ -28,3 +28,10 @@ Use two test phones and synthetic messages; do not send to real contacts without
 22. Reports tab: compare every bank total with the bank's own app after a purchase, a deposit and a card payment.
 23. App lock with TalkBack on: no chat text is read behind the PIN screen.
 24. In-app update: allow "install unknown apps" when asked; the download must continue after returning.
+
+## قابلیت‌های مالی و پشتیبان (۳.۱.۰)
+
+25. در «گزارش‌ها» کنار یک حساب «این موجودی اشتباه است» را بزنید: متن نمایش‌داده‌شده نباید هیچ رقم واقعی، نام یا لینکی داشته باشد.
+26. پیامک قسط با سررسید فردا: پس از ساعت ۹ و با برنامهٔ بسته باید یک اعلان بیاید، و پس از علامت «پرداخت شد» اعلان دیگری نیاید. این را پس از راه‌اندازی دوبارهٔ گوشی هم بررسی کنید.
+27. بودجه را کمتر از خرج این ماه بگذارید: هشدار فقط یک بار نمایش داده شود.
+28. پشتیبان پیامک بسازید، در گوشی دیگر بازیابی کنید و تعداد، تاریخ و جهت پیام‌ها را مقایسه کنید. بازیابی دوباره نباید پیام تکراری بسازد و رمز اشتباه نباید هیچ پیامی اضافه کند.

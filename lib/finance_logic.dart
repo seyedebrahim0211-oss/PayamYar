@@ -29,13 +29,23 @@ class AccountBalance {
   /// False for a balance that cannot be tied to one of several known accounts of the
   /// bank; adding it to the total could count the same money twice.
   final bool certain;
+  /// Text of the SMS the balance was read from; shown only as a masked sample.
+  final String body;
   const AccountBalance(this.sender, this.lastFour, this.amountTomans, this.updatedAt,
-      {String? bank, this.laterCount = 0, this.laterDelta = 0, this.certain = true}) : bank = bank ?? sender;
+      {String? bank, this.laterCount = 0, this.laterDelta = 0, this.certain = true, this.body = ''}) : bank = bank ?? sender;
 
   String get label => lastFour == null ? 'حساب نامشخص' : 'حساب / کارت ••••$lastFour';
   String get key => '$bank|${lastFour ?? 'unknown'}';
   /// Stated balance plus the newer transactions.
   int get currentTomans => amountTomans + laterDelta;
+}
+
+/// A bank SMS that mentions a balance the app could not read.
+class BankSample {
+  final String bank;
+  final String sender;
+  final String body;
+  const BankSample(this.bank, this.sender, this.body);
 }
 
 /// Everything read from one bank SMS.
@@ -210,6 +220,9 @@ class FinanceLogic {
     return only.length <= 4 ? only : only.substring(only.length - 4);
   }
 
+  static bool isPersonalMobile(String sender) =>
+      _mobile.hasMatch(digits(sender).replaceAll(RegExp(r'[^\d+]'), ''));
+
   // The report needs each SMS for the cash flow and again for the balances.
   static final _cache = Expando<(_BankSms?,)>();
   static _BankSms? _read(MessageRecord m) => (_cache[m] ??= (_parseSms(m),)).$1;
@@ -217,7 +230,7 @@ class FinanceLogic {
   static _BankSms? _parseSms(MessageRecord m) {
     if (m.outgoing) return null;
     // A person's mobile number is never a bank; anyone could fake a balance that way.
-    if (_mobile.hasMatch(digits(m.sender).replaceAll(RegExp(r'[^\d+]'), ''))) return null;
+    if (isPersonalMobile(m.sender)) return null;
     final text = normalize(m.body);
     final known = _knownBank(m.sender, text);
     final hasMove = _movement.hasMatch(text);
@@ -345,10 +358,27 @@ class FinanceLogic {
           delta += entry.signed;
         }
         out.add(AccountBalance(sms.message.sender, account, sms.balance!, sms.at, bank: bank,
-            laterCount: count, laterDelta: delta, certain: account != null || single));
+            laterCount: count, laterDelta: delta, certain: account != null || single, body: sms.message.body));
       });
     });
     return out..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  }
+
+  static final _mentionsBalance = RegExp(r'(?:مانده|موجودی)[^\n\d]{0,20}\d');
+
+  /// The newest unreadable SMS of each known bank that has no balance at all.
+  static List<BankSample> unreadSamples(Iterable<MessageRecord> messages, List<AccountBalance> balances, DateTime now) {
+    final read = {for (final b in balances) b.bank};
+    final since = now.subtract(const Duration(days: 60));
+    final newest = <String, MessageRecord>{};
+    for (final m in messages) {
+      if (m.outgoing || !m.date.isAfter(since)) continue;
+      final bank = BankCatalog.nameOf(m.sender);
+      if (bank == null || read.contains(bank) || !_mentionsBalance.hasMatch(normalize(m.body))) continue;
+      final seen = newest[bank];
+      if (seen == null || m.date.isAfter(seen.date)) newest[bank] = m;
+    }
+    return [for (final e in newest.entries) BankSample(e.key, e.value.sender, e.value.body)];
   }
 
   /// Whether an account belongs in the total. [choices] holds the user's own decisions as

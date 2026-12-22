@@ -1,3 +1,4 @@
+import 'bill_logic.dart';
 import 'conversation_logic.dart';
 import 'finance_logic.dart';
 import 'jalali.dart';
@@ -145,9 +146,12 @@ class ReportResult {
   final Map<ReportPeriod, PeriodInsight> periods;
   final int total;
   final DateTime? builtAt;
+  final List<Bill> bills;
+  final List<BankSample> unread;
   const ReportResult({required this.deposits, required this.withdrawals, required this.recent,
       required this.biggest, required this.balances, required this.months, required this.counts,
-      required this.periods, required this.total, this.builtAt});
+      required this.periods, required this.total, this.builtAt,
+      this.bills = const [], this.unread = const []});
 
   static final empty = ReportResult(deposits: 0, withdrawals: 0, recent: const [], biggest: const [],
       balances: const [], months: const [], counts: {for (final c in MessageCategory.values) c: 0},
@@ -425,12 +429,15 @@ ReportResult buildReportAt(List<MessageRecord> messages, DateTime now) {
   final biggest = recent.where((e) => e.kind == FinanceKind.withdrawal).toList()
     ..sort((a, b) => b.amountTomans.compareTo(a.amountTomans));
 
+  final balances = FinanceLogic.balancesFromIncomingBankMessages(bankMessages);
   return ReportResult(
     deposits: FinanceLogic.total(recent, FinanceKind.deposit),
     withdrawals: FinanceLogic.total(recent, FinanceKind.withdrawal),
     recent: recent,
     biggest: biggest.take(5).toList(),
-    balances: FinanceLogic.balancesFromIncomingBankMessages(bankMessages),
+    balances: balances,
+    bills: BillLogic.extract(messages, now),
+    unread: FinanceLogic.unreadSamples(bankMessages, balances, now),
     months: months,
     counts: counts,
     periods: periods,
