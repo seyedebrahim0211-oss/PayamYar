@@ -29,7 +29,7 @@ class CityLocation {
   String get link => 'https://maps.google.com/?q=${lat.toStringAsFixed(5)},${lng.toStringAsFixed(5)}';
 }
 
-/// One citizen report (a broken street light, a pothole…) for the trial municipality card.
+/// One citizen report (a broken street light, a pothole…) for Boshruyeh municipality's 137 service.
 class CityReport {
   static const categories = <String>[
     'آسفالت و چالهٔ معبر', 'روشنایی', 'زباله و نظافت', 'آب‌گرفتگی و جوی',
@@ -50,6 +50,7 @@ class CityReport {
 
   /// First problem the user must fix, or null when the report can be sent.
   String? get problem {
+    if (category.isEmpty) return 'نوع خرابی را انتخاب کنید.';
     if (location == null && place.trim().length < 5) {
       return 'محل خرابی را دقیق‌تر بنویسید یا «افزودن موقعیت من» را بزنید.';
     }
@@ -60,15 +61,16 @@ class CityReport {
 
   /// Short on purpose: every 67 Persian characters cost one more SMS.
   String get text => [
-    'گزارش ۱۳۷ (آزمایشی)',
+    CityReportText.marker,
     'نوع: $category',
-    if (place.trim().isNotEmpty) 'محل: ${place.trim()}',
+    if (place.trim().isNotEmpty) 'محل: ${_oneLine(place)}',
     if (location != null) 'نقشه: ${location!.link}',
     if (_name.isNotEmpty) 'نام: $_name',
     'شرح: ${details.trim()}',
   ].join('\n');
 
-  String get _name => name.trim().replaceAll(RegExp(r'\s+'), ' ');
+  static String _oneLine(String value) => value.trim().replaceAll(RegExp(r'\s+'), ' ');
+  String get _name => _oneLine(name);
 
   Map<String, Object> toJson() => {
     'category': category, 'place': place.trim(), 'details': details.trim(),
@@ -76,6 +78,33 @@ class CityReport {
     if (_name.isNotEmpty) 'name': _name,
     if (location != null) ...{'lat': location!.lat, 'lng': location!.lng},
   };
+}
+
+/// Reads a report back from the text that [CityReport.text] wrote, also from older versions.
+class CityReportText {
+  /// First line of every report: the server tells 137 messages apart by it.
+  static const marker = 'گزارش ۱۳۷';
+  final String raw;
+  const CityReportText(this.raw);
+
+  static bool isReport(String body) => body.startsWith(marker) && body.contains('\nنوع: ');
+
+  /// The value of one line, or '' when absent. The description is last and may span lines.
+  String field(String label) {
+    final lines = raw.split('\n');
+    final at = lines.indexWhere((l) => l.startsWith('$label: '));
+    final free = lines.indexWhere((l) => l.startsWith('شرح: '));
+    // A label typed inside the free text is not a field.
+    if (at < 0 || (free >= 0 && at > free)) return '';
+    final value = label == 'شرح' ? lines.skip(at).join('\n') : lines[at];
+    return value.substring(label.length + 2).trim();
+  }
+
+  /// Only the link form the app itself writes is ever opened.
+  String? get mapLink {
+    final link = field('نقشه');
+    return RegExp(r'^https://maps\.google\.com/\?q=-?[0-9.]+,-?[0-9.]+$').hasMatch(link) ? link : null;
+  }
 }
 
 /// The server has no active city service yet (plugin missing or switched off).
@@ -97,25 +126,28 @@ class SavedCityReport {
   final DateTime date;
   final String status;
   final String note;
+  /// The report as it was sent; empty for reports filed before version 3.2.
+  final String text;
   const SavedCityReport({required this.code, required this.category, required this.date,
-    this.status = 'new', this.note = ''});
+    this.status = 'new', this.note = '', this.text = ''});
 
   bool get closed => status == 'done' || status == 'rejected';
   String get statusLabel => switch (status) {
     'review' => 'در حال بررسی', 'done' => 'رفع شد', 'rejected' => 'رد شد', _ => 'ثبت شد',
   };
   SavedCityReport copyWith({required String status, required String note}) =>
-      SavedCityReport(code: code, category: category, date: date, status: status, note: note);
+      SavedCityReport(code: code, category: category, date: date, status: status, note: note, text: text);
 
   String encode() => jsonEncode({'code': code, 'category': category,
-    'date': date.millisecondsSinceEpoch, 'status': status, 'note': note});
+    'date': date.millisecondsSinceEpoch, 'status': status, 'note': note, 'text': text});
   static SavedCityReport? decode(String raw) {
     try {
       final d = jsonDecode(raw) as Map<String, dynamic>;
       if (!CityReportService.isCode(d['code'].toString())) return null;
       return SavedCityReport(code: d['code'].toString(), category: d['category'].toString(),
         date: DateTime.fromMillisecondsSinceEpoch((d['date'] as num).toInt()),
-        status: d['status']?.toString() ?? 'new', note: d['note']?.toString() ?? '');
+        status: d['status']?.toString() ?? 'new', note: d['note']?.toString() ?? '',
+        text: d['text']?.toString() ?? '');
     } catch (_) {
       return null;
     }
@@ -126,7 +158,8 @@ class SavedCityReport {
 /// chose stay on that server: anything inside an APK can be extracted by anyone.
 class CityReportService {
   static final Uri base = Uri.parse('https://honarmardomi.ir/wp-json/payamyar-137/v1/');
-  static const _localKey = 'city137_sms_number';
+  static const _oldLocalKey = 'city137_sms_number';
+  static const _onlineKey = 'city137_online';
   static const _serverKey = 'city137_server_number';
   static const _reportsKey = 'city137_reports';
   static const _maxReports = 30;
@@ -138,26 +171,16 @@ class CityReportService {
   static bool isCode(String value) => RegExp(r'^137-[0-9]{1,12}$').hasMatch(value);
   static String _secretName(String code) => 'city_${code.replaceAll('-', '_')}';
 
-  /// Number typed on this phone for the trial, otherwise the one the admin published.
-  /// Empty until one is set: the app never guesses where a report should go.
-  static Future<String> smsNumber() async {
-    final p = await SharedPreferences.getInstance();
-    final local = p.getString(_localKey) ?? '';
-    return local.isNotEmpty ? local : p.getString(_serverKey) ?? '';
-  }
+  /// The number published on honarmardomi.ir; it can only be changed there.
+  /// Empty until it was read once: the app never guesses where a report should go.
+  static Future<String> smsNumber() async =>
+      (await SharedPreferences.getInstance()).getString(_serverKey) ?? '';
 
-  /// An empty [value] returns to the number published by the admin.
-  static Future<void> saveSmsNumber(String value) async {
-    final p = await SharedPreferences.getInstance();
-    final clean = cleanNumber(value);
-    if (clean.isEmpty) {
-      await p.remove(_localKey);
-    } else {
-      await p.setString(_localKey, clean);
-    }
-  }
+  /// Whether the server accepts internet reports, as last seen.
+  static Future<bool> onlineOpen() async =>
+      (await SharedPreferences.getInstance()).getBool(_onlineKey) ?? false;
 
-  /// Quietly caches the admin's SMS number while online, so SMS mode works offline later.
+  /// Quietly caches the admin's settings while online, so SMS mode works offline later.
   static Future<void> refreshConfig({http.Client? client}) async {
     final c = client ?? http.Client();
     try {
@@ -171,6 +194,8 @@ class CityReportService {
       } else {
         await p.remove(_serverKey);
       }
+      await p.setBool(_onlineKey, data is Map && data['enabled'] == true);
+      await p.remove(_oldLocalKey); // Up to 3.1 a number could be typed on the phone.
     } catch (_) {
       // Offline is the normal case for SMS mode.
     } finally {
@@ -224,9 +249,9 @@ class CityReportService {
     await p.setStringList(_reportsKey, [for (final r in list) r.encode()]);
   }
 
-  static Future<void> remember(String code, String category, String secret) async {
+  static Future<void> remember(String code, String category, String secret, {String text = ''}) async {
     await Vault.put(_secretName(code), secret);
-    final all = [SavedCityReport(code: code, category: category, date: DateTime.now()),
+    final all = [SavedCityReport(code: code, category: category, date: DateTime.now(), text: text),
       ...(await saved()).where((r) => r.code != code)];
     for (final old in all.skip(_maxReports)) {
       await Vault.remove(_secretName(old.code));

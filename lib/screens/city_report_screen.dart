@@ -1,65 +1,139 @@
 import 'dart:async' show unawaited;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, PlatformException;
+import 'package:url_launcher/url_launcher.dart';
 import '../app_store.dart';
 import '../city_report.dart';
 import '../contacts/contacts_data.dart' show ContactsBridge;
+import '../design/tokens.dart';
 import '../jalali.dart';
-import '../sms_bridge.dart';
+import '../message_logic.dart';
 import '../text_polish.dart';
 import 'conversation_screen.dart';
 
-const _title = 'سامانه ۱۳۷ شهرداری';
+const _title = 'سامانه ۱۳۷ شهرداری بشرویه';
+// White text stays readable on every point of this gradient, in light and dark mode.
+const _gradient = LinearGradient(begin: AlignmentDirectional.centerStart, end: AlignmentDirectional.centerEnd,
+  colors: [SColor.tealDeep, SColor.teal]);
 
-/// Contact-like card fixed above the inbox; it does not scroll away and cannot be unpinned.
-class CityReportCard extends StatelessWidget {
+const _icons = <String, IconData>{
+  'آسفالت و چالهٔ معبر': Icons.edit_road_rounded,
+  'روشنایی': Icons.lightbulb_outline_rounded,
+  'زباله و نظافت': Icons.delete_outline_rounded,
+  'آب‌گرفتگی و جوی': Icons.water_drop_outlined,
+  'فضای سبز': Icons.park_outlined,
+  'تابلو و ترافیک': Icons.traffic_outlined,
+  'سایر': Icons.more_horiz_rounded,
+};
+
+/// The municipality's black emblem, always on a white plate so it also reads in dark mode.
+class CityLogo extends StatelessWidget {
+  final double size;
+  const CityLogo({super.key, required this.size});
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size, height: size, padding: EdgeInsets.all(size * .07),
+    decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+    child: Image.asset('assets/boshruyeh-municipality.webp', filterQuality: FilterQuality.medium,
+      excludeFromSemantics: true));
+}
+
+/// Fixed above the inbox; it does not scroll away and cannot be unpinned.
+class CityReportCard extends StatefulWidget {
   final AppStore store;
   const CityReportCard({super.key, required this.store});
+  @override
+  State<CityReportCard> createState() => _CityReportCardState();
+}
+
+class _CityReportCardState extends State<CityReportCard> {
+  static bool _refreshed = false;
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      child: Material(
-        color: scheme.primaryContainer.withValues(alpha: .55),
-        borderRadius: BorderRadius.circular(20),
+  void initState() {
+    super.initState();
+    // Once per launch, so the first report can already be sent without internet.
+    if (widget.store.android && !_refreshed) {
+      _refreshed = true;
+      unawaited(CityReportService.refreshConfig());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+    child: Material(
+      color: SColor.tealDeep,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: Ink(
+        decoration: const BoxDecoration(gradient: _gradient),
         child: InkWell(
           key: const ValueKey('city-137-card'),
-          borderRadius: BorderRadius.circular(20),
           onTap: () {
             FocusManager.instance.primaryFocus?.unfocus();
             Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => CityReportScreen(store: store)));
+              builder: (_) => CityReportScreen(store: widget.store)));
           },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             child: Row(children: [
-              CircleAvatar(radius: 20, backgroundColor: scheme.primary,
-                child: Icon(Icons.location_city_rounded, color: scheme.onPrimary, size: 22)),
-              const SizedBox(width: 12),
+              CityLogo(size: 44),
+              SizedBox(width: 11),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  const Flexible(child: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800))),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-                    decoration: BoxDecoration(color: scheme.tertiaryContainer,
-                      borderRadius: BorderRadius.circular(9)),
-                    child: Text('آزمایشی', style: TextStyle(fontSize: 10,
-                      fontWeight: FontWeight.w700, color: scheme.onTertiaryContainer))),
-                ]),
-                Text('گزارش خرابی شهری؛ پیامکی یا اینترنتی', maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                FittedBox(fit: BoxFit.scaleDown, child: Text(_title, maxLines: 1,
+                  style: TextStyle(color: Colors.white, fontSize: 15.5, fontWeight: FontWeight.w800))),
+                Text('خرابی شهر را در چند ثانیه گزارش دهید', maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Colors.white, fontSize: 12)),
               ])),
-              Icon(Icons.push_pin_outlined, size: 16, color: scheme.primary),
+              SizedBox(width: 8),
+              CircleAvatar(radius: 15, backgroundColor: SColor.gold,
+                child: Icon(Icons.arrow_forward_rounded, size: 18, color: SColor.tealNight)),
             ]),
           ),
         ),
       ),
-    );
+    ),
+  );
+}
+
+/// One row of «گزارش‌های من», from the internet service or from the phone's own sent SMS.
+class _Filed {
+  final DateTime date;
+  final CityReportText text;
+  final String category;
+  final String status;
+  final IconData icon;
+  /// 0 waiting, 1 good, 2 bad.
+  final int tone;
+  final SavedCityReport? online;
+  final PendingSend? pending;
+  final String address;
+  const _Filed({required this.date, required this.text, required this.category, required this.status,
+    required this.icon, required this.tone, this.online, this.pending, this.address = ''});
+
+  factory _Filed.fromOnline(SavedCityReport r) => _Filed(date: r.date, text: CityReportText(r.text),
+    category: r.category, status: r.statusLabel, online: r,
+    icon: switch (r.status) {
+      'done' => Icons.check_circle_rounded, 'rejected' => Icons.cancel_rounded,
+      'review' => Icons.engineering_rounded, _ => Icons.inbox_rounded,
+    },
+    tone: r.status == 'done' ? 1 : r.status == 'rejected' ? 2 : 0);
+
+  factory _Filed.fromPending(PendingSend p) => _Filed(date: p.deadline, text: CityReportText(p.body),
+    category: CityReportText(p.body).field('نوع'), status: 'در صف ارسال', icon: Icons.schedule_rounded,
+    tone: 0, pending: p, address: p.to);
+
+  factory _Filed.fromSms(MessageRecord m) {
+    final (status, icon, tone) = m.type == 5 ? ('ارسال نشد', Icons.error_outline_rounded, 2)
+        : m.sendUnconfirmed ? ('ارسال تأیید نشد', Icons.help_outline_rounded, 0)
+        : m.type == 4 || m.type == 6 ? ('در حال ارسال', Icons.schedule_rounded, 0)
+        : m.delivery == 0 ? ('تحویل شد', Icons.done_all_rounded, 1)
+        : m.failedSendOrDelivery ? ('تحویل ناموفق', Icons.error_outline_rounded, 2)
+        : ('ارسال شد', Icons.done_rounded, 1);
+    return _Filed(date: m.date, text: CityReportText(m.body), category: CityReportText(m.body).field('نوع'),
+      status: status, icon: icon, tone: tone, address: m.sender);
   }
 }
 
@@ -70,12 +144,15 @@ class CityReportScreen extends StatefulWidget {
   State<CityReportScreen> createState() => _CityReportScreenState();
 }
 
-class _CityReportScreenState extends State<CityReportScreen> {
+class _CityReportScreenState extends State<CityReportScreen> with SingleTickerProviderStateMixin {
+  late final tabs = TabController(length: 2, vsync: this)..addListener(_onTab);
   final place = TextEditingController();
   final details = TextEditingController();
   final phone = TextEditingController();
   final name = TextEditingController();
-  String category = CityReport.categories.first;
+  String category = '';
+  /// The internet form is offered only while the municipality's server accepts it.
+  bool onlineOpen = false;
   bool online = false;
   bool busy = false;
   bool locating = false;
@@ -94,17 +171,28 @@ class _CityReportScreenState extends State<CityReportScreen> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadNumber());
+    unawaited(_loadConfig());
     unawaited(_loadMine());
   }
 
-  Future<void> _loadNumber() async {
-    final cached = await CityReportService.smsNumber();
-    if (mounted) setState(() => number = cached);
-    if (!widget.store.android) return;
-    await CityReportService.refreshConfig();
-    final fresh = await CityReportService.smsNumber();
-    if (mounted && fresh != number) setState(() => number = fresh);
+  void _onTab() {
+    if (tabs.indexIsChanging) FocusManager.instance.primaryFocus?.unfocus();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadConfig({bool fresh = true}) async {
+    if (fresh && widget.store.android) {
+      await _loadConfig(fresh: false);
+      await CityReportService.refreshConfig();
+    }
+    final savedNumber = await CityReportService.smsNumber();
+    final open = await CityReportService.onlineOpen();
+    if (!mounted) return;
+    setState(() {
+      number = savedNumber;
+      onlineOpen = open;
+      if (!open) online = false;
+    });
   }
 
   Future<void> _loadMine() async {
@@ -123,6 +211,22 @@ class _CityReportScreenState extends State<CityReportScreen> {
     } finally {
       if (mounted) setState(() => refreshing = false);
     }
+  }
+
+  List<_Filed> _filed() {
+    final store = widget.store;
+    final now = DateTime.now();
+    final sent = [for (final m in store.messages)
+      if (m.outgoing && m.type != 3 && CityReportText.isReport(m.body)) m];
+    return [
+      for (final r in mine) _Filed.fromOnline(r),
+      // A queued copy gives way to Android's own row as soon as that exists.
+      for (final p in store.pendingSends)
+        if (CityReportText.isReport(p.body) && (p.deadline.isAfter(now) || !sent.any((m) =>
+            m.body.trim() == p.body.trim() && m.date.isAfter(p.deadline.subtract(const Duration(seconds: 20))))))
+          _Filed.fromPending(p),
+      for (final m in sent) _Filed.fromSms(m),
+    ]..sort((a, b) => b.date.compareTo(a.date));
   }
 
   Future<void> _locate() async {
@@ -156,6 +260,7 @@ class _CityReportScreenState extends State<CityReportScreen> {
 
   @override
   void dispose() {
+    tabs.dispose();
     place.dispose();
     details.dispose();
     phone.dispose();
@@ -170,30 +275,13 @@ class _CityReportScreenState extends State<CityReportScreen> {
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
-  Future<void> _editNumber() async {
-    var typed = number;
-    final value = await showDialog<String>(context: context, builder: (dialog) => AlertDialog(
-      title: const Text('شماره دریافت گزارش پیامکی'),
-      content: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text('در نسخه آزمایشی، گزارش پیامکی به این شماره می‌رود. اگر خالی بماند، شماره‌ای که مدیر در سایت تعیین کرده استفاده می‌شود.'),
-        const SizedBox(height: 12),
-        TextFormField(initialValue: number, autofocus: true, keyboardType: TextInputType.phone,
-          textDirection: TextDirection.ltr, onChanged: (v) => typed = v,
-          decoration: const InputDecoration(labelText: 'شماره گیرنده')),
-      ]),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('انصراف')),
-        FilledButton(onPressed: () => Navigator.pop(dialog, typed), child: const Text('ذخیره')),
-      ],
-    ));
-    if (value == null) return;
-    if (value.trim().isNotEmpty && !CityReportService.isNumber(value)) {
-      _notice('شماره معتبر نیست.');
-      return;
-    }
-    await CityReportService.saveSmsNumber(value);
-    final saved = await CityReportService.smsNumber();
-    if (mounted) setState(() => number = saved);
+  void _clearForm() {
+    place.clear();
+    details.clear();
+    _requestFor = '';
+    category = '';
+    location = null;
+    photo = null;
   }
 
   Future<void> _submit() async {
@@ -214,26 +302,40 @@ class _CityReportScreenState extends State<CityReportScreen> {
   }
 
   Future<void> _sendSms() async {
-    if (number.isEmpty) await _editNumber();
-    if (!mounted || number.isEmpty) return;
+    if (number.isEmpty) await _loadConfig();
+    if (!mounted) return;
+    if (number.isEmpty) {
+      _notice('برای بار اول یک لحظه اینترنت را روشن کنید تا شماره سامانه دریافت شود؛ بعد از آن بدون اینترنت هم کار می‌کند.');
+      return;
+    }
     final text = report.text;
     final to = number;
+    final scheme = Theme.of(context).colorScheme;
     final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
-      title: const Text('ارسال گزارش با پیامک'),
-      content: SingleChildScrollView(child: Text(
-        'گیرنده: \u2066$to\u2069\n'
-        'هزینه: ${Jalali.digits(TextPolish.smsParts(text).parts)} پیامک از سیم‌کارت شما\n\n$text')),
+      title: const Text('گزارش شما آماده است'),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Container(width: double.infinity, padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: scheme.primaryContainer.withValues(alpha: .5),
+              borderRadius: SRadius.all(SRadius.tile)),
+            child: Text(text, style: const TextStyle(height: 1.7))),
+          const SizedBox(height: 10),
+          Text('گیرنده: سامانه ۱۳۷ (\u2066$to\u2069)\n'
+            'هزینه: ${Jalali.digits(TextPolish.smsParts(text).parts)} پیامک از سیم‌کارت شما\n'
+            'شماره سیم‌کارت شما برای پیگیری به مسئولان می‌رسد.',
+            style: TextStyle(fontSize: SType.small, height: 1.7, color: scheme.onSurfaceVariant)),
+        ])),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('انصراف')),
+        TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('ویرایش')),
         FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('ارسال')),
       ],
     ));
     if (confirmed != true || !mounted) return;
     final pending = await widget.store.send(to, text, exactBody: true);
     if (!mounted || (pending == null && widget.store.android)) return; // The reason was already shown.
-    // The chat shows the undo window and the real sent/delivered state.
-    Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
-      builder: (_) => ConversationScreen(store: widget.store, address: to)));
+    // «گزارش‌های من» shows the undo window and the real sent/delivered state.
+    setState(_clearForm);
+    tabs.animateTo(1);
   }
 
   Future<void> _sendOnline() async {
@@ -247,24 +349,22 @@ class _CityReportScreenState extends State<CityReportScreen> {
     try {
       final receipt = await CityReportService.submit(current, requestId: _requestId, photo: image);
       try {
-        await CityReportService.remember(receipt.code, current.category, _requestId);
+        await CityReportService.remember(receipt.code, current.category, _requestId, text: current.text);
       } catch (_) { /* The report is filed; only its tracking on this phone is lost. */ }
       final saved = await CityReportService.saved();
       if (!mounted) return;
-      place.clear();
-      details.clear();
-      _requestFor = '';
-      setState(() { mine = saved; location = null; photo = null; });
+      setState(() { mine = saved; _clearForm(); });
       await showDialog<void>(context: context, builder: (dialog) => AlertDialog(
         icon: const Icon(Icons.check_circle_outline_rounded),
         title: const Text('گزارش ثبت شد'),
         content: SelectableText('کد پیگیری: \u2066${receipt.code}\u2069\n'
           '${receipt.duplicate ? 'این مورد قبلاً هم گزارش شده بود؛ گزارش شما به همان مورد اضافه شد.\n' : ''}'
-          'وضعیت رسیدگی را پایین همین صفحه در «گزارش‌های من» ببینید.'),
+          'وضعیت رسیدگی را در «گزارش‌های من» ببینید.'),
         actions: [FilledButton(onPressed: () => Navigator.pop(dialog), child: const Text('باشه'))],
       ));
+      if (mounted) tabs.animateTo(1);
     } on CityServiceMissing {
-      _notice('ثبت خودکار هنوز روی سایت فعال نشده است؛ «ارسال دستی با بله یا ایتا» یا پیامک را انتخاب کنید.');
+      _notice('ثبت اینترنتی الان در دسترس نیست؛ «پیامکی» را انتخاب کنید.');
     } on StateError catch (e) {
       _notice(e.message);
     } catch (_) {
@@ -272,32 +372,78 @@ class _CityReportScreenState extends State<CityReportScreen> {
     }
   }
 
-  Future<void> _share() async {
-    final problem = report.problem;
-    if (problem != null) { _notice(problem); return; }
-    var opened = false;
-    try {
-      opened = await SmsBridge.shareText(report.text, subject: 'گزارش ۱۳۷ (آزمایشی)', title: 'ارسال گزارش با بله، ایتا یا…');
-    } catch (_) { /* Reported below. */ }
-    if (!opened) _notice('اشتراک‌گذاری در دسترس نیست.');
+  Color _tone(int tone) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return switch (tone) {
+      1 => dark ? SColor.successNight : SColor.success,
+      2 => dark ? SColor.dangerNight : SColor.danger,
+      _ => dark ? SColor.warningNight : SColor.warning,
+    };
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _step(String number, String title, List<Widget> children) {
     final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(title: const Text('$_title (آزمایشی)'), actions: [
-        IconButton(tooltip: 'شماره دریافت گزارش پیامکی', icon: const Icon(Icons.tune_rounded),
-          onPressed: busy ? null : _editNumber),
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: scheme.surface, borderRadius: SRadius.all(SRadius.card),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: .6))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          CircleAvatar(radius: 13, backgroundColor: scheme.primaryContainer, child: Text(number,
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: scheme.onPrimaryContainer))),
+          const SizedBox(width: 9),
+          Expanded(child: Text(title, style: const TextStyle(fontSize: SType.h3, fontWeight: FontWeight.w800))),
+        ]),
+        const SizedBox(height: 12),
+        ...children,
       ]),
-      body: ListView(
-        padding: EdgeInsets.fromLTRB(16, 4, 16, 24 + MediaQuery.paddingOf(context).bottom),
-        children: [
-          Card(color: scheme.tertiaryContainer, child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Text('نسخه آزمایشی است و هنوز جای تماس رسمی با شهرداری را نمی‌گیرد. در خطر فوری با ۱۱۰، ۱۱۵ یا ۱۲۵ تماس بگیرید.',
-              style: TextStyle(color: scheme.onTertiaryContainer, fontSize: 12.5, height: 1.7)))),
-          const SizedBox(height: 12),
+    );
+  }
+
+  Widget _categoryTile(String value) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = category == value;
+    final color = selected ? Colors.white : scheme.onSurface;
+    return Semantics(button: true, selected: selected, child: Material(
+      color: selected ? SColor.teal : scheme.primaryContainer.withValues(alpha: .38),
+      borderRadius: SRadius.all(SRadius.tile),
+      child: InkWell(
+        borderRadius: SRadius.all(SRadius.tile),
+        onTap: busy ? null : () => setState(() => category = value),
+        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Icon(_icons[value], size: 25, color: selected ? Colors.white : scheme.primary),
+            const SizedBox(height: 5),
+            Text(value, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, height: 1.35, fontWeight: FontWeight.w700, color: color)),
+          ])),
+      ),
+    ));
+  }
+
+  Widget _categories() {
+    const columns = 4;
+    const all = CityReport.categories;
+    return Column(children: [
+      for (var i = 0; i < all.length; i += columns)
+        Padding(padding: const EdgeInsets.only(bottom: 7), child: IntrinsicHeight(child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (var j = i; j < i + columns; j++) ...[
+              if (j > i) const SizedBox(width: 7),
+              Expanded(child: j < all.length ? _categoryTile(all[j]) : const SizedBox.shrink()),
+            ],
+          ]))),
+    ]);
+  }
+
+  Widget _form() {
+    final scheme = Theme.of(context).colorScheme;
+    return SingleChildScrollView(
+      key: const ValueKey('city-137-form'),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (onlineOpen) ...[
           SegmentedButton<bool>(
             segments: const [
               ButtonSegment(value: false, icon: Icon(Icons.sms_outlined), label: Text('پیامکی')),
@@ -305,48 +451,39 @@ class _CityReportScreenState extends State<CityReportScreen> {
             ],
             selected: {online},
             onSelectionChanged: busy ? null : (v) => setState(() => online = v.first)),
-          const SizedBox(height: 6),
-          Text(online
-              ? 'گزارش به سایت می‌رود و از آنجا در بله یا ایتا به مسئولان تعیین‌شده می‌رسد.'
-              : number.isEmpty
-                  ? 'بدون اینترنت کار می‌کند. شماره گیرنده هنوز تعیین نشده است.'
-                  : 'بدون اینترنت کار می‌کند. گیرنده: \u2066$number\u2069',
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
-          const SizedBox(height: 16),
-          Text('نوع خرابی', style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 6),
-          Wrap(spacing: 8, runSpacing: 4, children: [
-            for (final c in CityReport.categories)
-              ChoiceChip(label: Text(c), selected: category == c,
-                onSelected: (_) => setState(() => category = c)),
-          ]),
-          const SizedBox(height: 14),
-          TextField(controller: place, maxLength: CityReport.maxPlace, minLines: 1, maxLines: 3,
-            decoration: const InputDecoration(labelText: 'محل خرابی',
-              hintText: 'خیابان، کوچه و نزدیک‌ترین نشانه')),
-          const SizedBox(height: 4),
-          Align(alignment: AlignmentDirectional.centerStart, child: location == null
-              ? OutlinedButton.icon(
-                  onPressed: busy || locating ? null : _locate,
-                  icon: locating
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.my_location_rounded),
-                  label: Text(locating ? 'در حال یافتن موقعیت…' : 'افزودن موقعیت من'))
-              : InputChip(
-                  avatar: const Icon(Icons.location_on_rounded, size: 18),
-                  label: Text(location!.accuracy < 0 ? 'موقعیت اضافه شد'
-                      : 'موقعیت اضافه شد (دقت ${Jalali.digits(location!.accuracy.round())} متر)'),
-                  onDeleted: busy ? null : () => setState(() => location = null))),
+          const SizedBox(height: 12),
+        ],
+        _step('۱', 'چه مشکلی دیده‌اید؟', [_categories()]),
+        _step('۲', 'کجاست؟', [
+          if (location == null)
+            FilledButton.tonalIcon(
+              onPressed: busy || locating ? null : _locate,
+              icon: locating
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.my_location_rounded),
+              label: Text(locating ? 'در حال یافتن موقعیت…' : 'افزودن موقعیت من'))
+          else
+            Align(alignment: AlignmentDirectional.centerStart, child: InputChip(
+              avatar: Icon(Icons.location_on_rounded, size: 18, color: _tone(1)),
+              label: Text(location!.accuracy < 0 ? 'موقعیت اضافه شد'
+                  : 'موقعیت اضافه شد (دقت ${Jalali.digits(location!.accuracy.round())} متر)'),
+              onDeleted: busy ? null : () => setState(() => location = null))),
           const SizedBox(height: 10),
-          const SizedBox(height: 6),
-          TextField(controller: details, maxLength: CityReport.maxDetails, minLines: 3, maxLines: 6,
-            decoration: const InputDecoration(labelText: 'شرح مشکل', alignLabelWithHint: true)),
-          const SizedBox(height: 4),
+          TextField(controller: place, maxLength: CityReport.maxPlace, minLines: 1, maxLines: 3,
+            decoration: const InputDecoration(labelText: 'نشانی یا نزدیک‌ترین نشانه', counterText: '',
+              hintText: 'مثلاً خیابان امام، روبه‌روی پارک')),
+        ]),
+        _step('۳', 'کوتاه توضیح دهید', [
+          TextField(controller: details, maxLength: CityReport.maxDetails, minLines: 2, maxLines: 6,
+            decoration: const InputDecoration(hintText: 'مثلاً چراغ معبر از دیشب خاموش است', counterText: '')),
+          const SizedBox(height: 10),
           TextField(controller: name, maxLength: CityReport.maxName,
-            decoration: InputDecoration(labelText: 'نام شما (اختیاری)', helperMaxLines: 2,
-              helperText: online ? null : 'شماره سیم‌کارت و نام شما برای پیگیری به مسئولان می‌رسد.')),
+            decoration: const InputDecoration(labelText: 'نام شما (اختیاری)', counterText: '')),
           if (online) ...[
-            const SizedBox(height: 6),
+            const SizedBox(height: 10),
+            TextField(controller: phone, keyboardType: TextInputType.phone, textDirection: TextDirection.ltr,
+              decoration: const InputDecoration(labelText: 'شماره تماس برای پیگیری (اختیاری)')),
+            const SizedBox(height: 10),
             Align(alignment: AlignmentDirectional.centerStart, child: photo == null
                 ? OutlinedButton.icon(onPressed: busy ? null : _pickPhoto,
                     icon: const Icon(Icons.add_a_photo_outlined), label: const Text('افزودن عکس خرابی'))
@@ -358,41 +495,182 @@ class _CityReportScreenState extends State<CityReportScreen> {
                       onPressed: busy ? null : () => setState(() => photo = null),
                       icon: const Icon(Icons.close_rounded))),
                   ])),
-            const SizedBox(height: 12),
-            TextField(controller: phone, keyboardType: TextInputType.phone, textDirection: TextDirection.ltr,
-              decoration: const InputDecoration(labelText: 'شماره تماس برای پیگیری (اختیاری)')),
           ],
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: busy ? null : _submit,
-            icon: busy
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.send_rounded),
-            label: Text(online ? 'ثبت گزارش اینترنتی' : 'ادامه و ارسال پیامک')),
-          if (online) ...[
-            const SizedBox(height: 8),
-            OutlinedButton.icon(onPressed: busy ? null : _share,
-              icon: const Icon(Icons.share_rounded), label: const Text('ارسال دستی با بله یا ایتا')),
-          ],
-          if (mine.isNotEmpty) ...[
-            const SizedBox(height: 22),
-            Row(children: [
-              Expanded(child: Text('گزارش‌های من', style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w700))),
-              IconButton(tooltip: 'به‌روزرسانی وضعیت', onPressed: refreshing ? null : _refreshStatuses,
-                icon: refreshing
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.refresh_rounded)),
-            ]),
-            for (final r in mine)
-              Card(child: ListTile(
-                title: Text(r.category),
-                subtitle: Text('\u2066${r.code}\u2069 • ${Jalali.short(r.date)}${r.note.isEmpty ? '' : '\n${r.note}'}'),
-                trailing: Text(r.statusLabel, style: TextStyle(fontWeight: FontWeight.w700,
-                  color: r.status == 'done' ? const Color(0xFF2E9E6A)
-                      : r.status == 'rejected' ? scheme.error : scheme.primary)))),
-          ],
-        ],
-      ),
+        ]),
+        Text('در خطر فوری با ۱۱۰، ۱۱۵ یا ۱۲۵ تماس بگیرید.', textAlign: TextAlign.center,
+          style: TextStyle(fontSize: SType.small, color: scheme.onSurfaceVariant)),
+      ]),
     );
   }
+
+  Widget _statusPill(_Filed f) {
+    final color = _tone(f.tone);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(color: color.withValues(alpha: .13), borderRadius: SRadius.all(SRadius.pill)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(f.icon, size: 14, color: color),
+        const SizedBox(width: 4),
+        Text(f.status, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: color)),
+      ]));
+  }
+
+  String _when(DateTime d) => '${Jalali.short(d)}، ساعت ${Jalali.time(d)}';
+
+  Widget _reportCard(_Filed f) {
+    final scheme = Theme.of(context).colorScheme;
+    final muted = TextStyle(fontSize: SType.small, height: 1.6, color: scheme.onSurfaceVariant);
+    final place = f.text.field('محل');
+    final note = f.online?.note ?? '';
+    return Padding(padding: const EdgeInsets.only(bottom: 10), child: Material(
+      color: scheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: SRadius.all(SRadius.card),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: .6))),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _showReport(f),
+        child: Padding(padding: const EdgeInsets.all(12), child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start, children: [
+            CircleAvatar(radius: 21, backgroundColor: scheme.primaryContainer,
+              child: Icon(_icons[f.category] ?? Icons.more_horiz_rounded, color: scheme.primary)),
+            const SizedBox(width: 11),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                Text(f.category, style: const TextStyle(fontSize: SType.body, fontWeight: FontWeight.w800)),
+                _statusPill(f),
+              ]),
+              const SizedBox(height: 3),
+              if (place.isNotEmpty || f.text.mapLink != null)
+                Text(place.isEmpty ? 'موقعیت روی نقشه' : place, maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
+              Text('${f.online == null ? 'پیامکی' : 'اینترنتی'} • ${_when(f.date)}', style: muted),
+              if (note.isNotEmpty) Text('پاسخ: $note', style: muted.copyWith(color: scheme.onSurface)),
+            ])),
+            if (f.pending != null && f.pending!.deadline.isAfter(DateTime.now()))
+              TextButton(onPressed: () => widget.store.undo(f.pending!), child: const Text('لغو')),
+          ])),
+      ),
+    ));
+  }
+
+  Future<void> _showReport(_Filed f) async {
+    final scheme = Theme.of(context).colorScheme;
+    final link = f.text.mapLink;
+    final rows = <(String, String)>[
+      if (f.online != null) ('کد پیگیری', '\u2066${f.online!.code}\u2069'),
+      ('زمان', _when(f.date)),
+      ('روش', f.online == null ? 'پیامکی' : 'اینترنتی'),
+      for (final label in const ['محل', 'نام', 'شرح'])
+        if (f.text.field(label).isNotEmpty) (label, f.text.field(label)),
+      if ((f.online?.note ?? '').isNotEmpty) ('پاسخ مسئول', f.online!.note),
+    ];
+    await showModalBottomSheet<void>(context: context, isScrollControlled: true, showDragHandle: true,
+      builder: (sheet) => SafeArea(child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            Expanded(child: Text(f.category, style: const TextStyle(fontSize: SType.h2, fontWeight: FontWeight.w800))),
+            _statusPill(f),
+          ]),
+          const SizedBox(height: 12),
+          for (final (label, value) in rows)
+            Padding(padding: const EdgeInsets.only(bottom: 10), child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SizedBox(width: 86, child: Text(label,
+                  style: TextStyle(fontSize: SType.small, color: scheme.onSurfaceVariant))),
+                Expanded(child: SelectableText(value, style: const TextStyle(height: 1.6))),
+              ])),
+          Wrap(spacing: 8, runSpacing: 4, children: [
+            if (link != null) OutlinedButton.icon(icon: const Icon(Icons.map_outlined), label: const Text('دیدن روی نقشه'),
+              onPressed: () => launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication)),
+            if (f.online != null) OutlinedButton.icon(icon: const Icon(Icons.copy_rounded), label: const Text('کپی کد پیگیری'),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: f.online!.code));
+                Navigator.pop(sheet);
+                _notice('کد پیگیری کپی شد.');
+              }),
+            if (f.online == null) OutlinedButton.icon(icon: const Icon(Icons.chat_outlined), label: const Text('دیدن در گفتگو'),
+              onPressed: () {
+                Navigator.pop(sheet);
+                Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => ConversationScreen(store: widget.store, address: f.address)));
+              }),
+          ]),
+        ]))));
+  }
+
+  Widget _reports(List<_Filed> filed) {
+    final scheme = Theme.of(context).colorScheme;
+    if (filed.isEmpty) {
+      return Center(child: SingleChildScrollView(padding: const EdgeInsets.all(28), child: Column(
+        mainAxisSize: MainAxisSize.min, children: [
+          const CityLogo(size: 92),
+          const SizedBox(height: 16),
+          const Text('هنوز گزارشی ثبت نکرده‌اید', style: TextStyle(fontSize: SType.h2, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Text('هر گزارشی که بفرستید با وضعیتش همین‌جا می‌ماند.', textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant)),
+          const SizedBox(height: 16),
+          FilledButton(onPressed: () => tabs.animateTo(0), child: const Text('ثبت اولین گزارش')),
+        ])));
+    }
+    return RefreshIndicator(
+      onRefresh: widget.store.android ? _refreshStatuses : () async {},
+      child: ListView.builder(
+        key: const ValueKey('city-137-reports'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(14, 14, 14, 14 + MediaQuery.paddingOf(context).bottom),
+        itemCount: filed.length,
+        itemBuilder: (_, i) => _reportCard(filed[i])));
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: widget.store, builder: (context, _) {
+    final filed = _filed();
+    return Scaffold(
+      appBar: AppBar(
+        toolbarHeight: 72,
+        titleSpacing: 0,
+        foregroundColor: Colors.white,
+        backgroundColor: SColor.tealDeep,
+        surfaceTintColor: Colors.transparent,
+        flexibleSpace: const DecoratedBox(decoration: BoxDecoration(gradient: _gradient)),
+        title: const Row(children: [
+          CityLogo(size: 52),
+          SizedBox(width: 11),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            FittedBox(fit: BoxFit.scaleDown, child: Text(_title,
+              style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800))),
+            Text('گزارش خرابی‌های شهری', maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Colors.white, fontSize: SType.small)),
+          ])),
+          SizedBox(width: 14),
+        ]),
+        bottom: TabBar(
+          controller: tabs,
+          labelColor: Colors.white,
+          unselectedLabelColor: Colors.white.withValues(alpha: .85),
+          indicatorColor: SColor.gold,
+          indicatorWeight: 3,
+          dividerColor: Colors.transparent,
+          tabs: [
+            const Tab(text: 'ثبت گزارش'),
+            Tab(text: filed.isEmpty ? 'گزارش‌های من' : 'گزارش‌های من (${Jalali.digits(filed.length)})'),
+          ]),
+      ),
+      body: TabBarView(controller: tabs, children: [_form(), _reports(filed)]),
+      bottomNavigationBar: tabs.index != 0 ? null : SafeArea(
+        minimum: const EdgeInsets.fromLTRB(14, 6, 14, 10),
+        child: FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52), backgroundColor: SColor.teal,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: SRadius.all(SRadius.tile)),
+            textStyle: TextStyle(fontFamily: Theme.of(context).textTheme.bodyMedium?.fontFamily,
+              fontSize: 16, fontWeight: FontWeight.w800)),
+          onPressed: busy ? null : _submit,
+          icon: busy
+              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.send_rounded),
+          label: Text(online ? 'ثبت گزارش' : 'ارسال گزارش با پیامک'))),
+    );
+  });
 }

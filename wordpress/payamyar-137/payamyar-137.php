@@ -1,8 +1,8 @@
 <?php
 /**
- * Plugin Name: PayamYar 137 (Trial)
- * Description: دریافت گزارش‌های آزمایشی سامانه ۱۳۷ از پیام‌یار و ارسال آن به بله و ایتا برای افرادی که مدیر تعیین می‌کند.
- * Version: 0.3.2
+ * Plugin Name: PayamYar 137
+ * Description: دریافت گزارش‌های سامانه ۱۳۷ شهرداری بشرویه از پیام‌یار و ارسال آن به بله و ایتا برای افرادی که مدیر تعیین می‌کند.
+ * Version: 0.4.0
  * Requires at least: 5.8
  * Requires PHP: 7.4
  */
@@ -452,7 +452,7 @@ add_action('py137_forward', function ($id, $try) {
     foreach (py137_recipients($settings['recipients']) as [$service, $chat]) {
         $key = $service . ':' . $chat;
         if (in_array($key, $done, true)) { continue; } // Never message the same person twice.
-        if (py137_send($service, $chat, "گزارش ۱۳۷ (آزمایشی)\nکد: 137-$id\n" . $post->post_content, $settings)) {
+        if (py137_send($service, $chat, "گزارش ۱۳۷ شهرداری بشرویه\nکد: 137-$id\n" . $post->post_content, $settings)) {
             $done[] = $key;
             update_post_meta($id, '_py137_done', $done);
             if (($path = py137_photo_path($id)) !== '') { py137_send_photo($service, $chat, "عکس گزارش 137-$id", $path, $settings); }
@@ -563,7 +563,7 @@ function py137_settings_page() {
         }
     }
     ?>
-    <div class="wrap"><h1>تنظیمات سامانه ۱۳۷ (آزمایشی)</h1>
+    <div class="wrap"><h1>تنظیمات سامانه ۱۳۷ شهرداری بشرویه</h1>
     <form method="post"><?php wp_nonce_field('py137_save'); ?>
     <table class="form-table">
       <tr><th>فعال</th><td><label><input type="checkbox" name="enabled" value="1" <?php checked($s['enabled'], 1); ?>> دریافت گزارش اینترنتی</label></td></tr>

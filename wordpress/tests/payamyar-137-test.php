@@ -32,7 +32,7 @@ check(py137_place_key('سایر', 'خیابان امام، پلاک 2') === py13
 check(count(py137_recipients("bale:12345\neitaa:my_channel\nhttp://evil\nbale:12345")) === 2, 'recipients');
 
 // The exact text the app sends (CityReport.text), also with its lines joined by the panel.
-$sms = "گزارش ۱۳۷ (آزمایشی)\nنوع: روشنایی\nمحل: خیابان امام، کوچه ۲\nنقشه: https://maps.google.com/?q=33.86832,57.42891\nنام: علی رضایی\nشرح: چراغ سوخته است\nنزدیک پل";
+$sms = "گزارش ۱۳۷\nنوع: روشنایی\nمحل: خیابان امام، کوچه ۲\nنقشه: https://maps.google.com/?q=33.86832,57.42891\nنام: علی رضایی\nشرح: چراغ سوخته است\nنزدیک پل";
 $r = py137_parse_sms($sms);
 check($r['category'] === 'روشنایی' && $r['place'] === 'خیابان امام، کوچه ۲' && $r['location'] === [33.86832, 57.42891], 'an app SMS is read');
 check($r['name'] === 'علی رضایی', 'the sender name is read');
@@ -45,6 +45,7 @@ check(py137_bale_chats(['ok' => true, 'result' => [
     ['callback_query' => []]]]) === [['42', 'علی رضایی']], 'each bot contact is listed once');
 check(py137_bale_chats(['ok' => false]) === null, 'a refused token is not an empty list');
 check($r['details'] === "چراغ سوخته است\nنزدیک پل", 'the whole description is kept');
+check(py137_parse_sms(str_replace('گزارش ۱۳۷', 'گزارش ۱۳۷ (آزمایشی)', $sms)) === $r, 'the text of app 3.1 is still read');
 $joined = py137_parse_sms(str_replace("\n", ' ', $sms));
 check([$joined['category'], $joined['place'], $joined['location']] === [$r['category'], $r['place'], $r['location']], 'joined lines are read the same');
 check(py137_parse_sms('137 چاله بزرگ جلوی مدرسه')['details'] === 'چاله بزرگ جلوی مدرسه', 'free text after 137');
