@@ -2,7 +2,7 @@
 /**
  * Plugin Name: PayamYar 137 (Trial)
  * Description: دریافت گزارش‌های آزمایشی سامانه ۱۳۷ از پیام‌یار و ارسال آن به بله و ایتا برای افرادی که مدیر تعیین می‌کند.
- * Version: 0.3.1
+ * Version: 0.3.2
  * Requires at least: 5.8
  * Requires PHP: 7.4
  */
@@ -288,10 +288,29 @@ function py137_insert($r) {
         'meta_input' => $meta,
     ]), true);
     if (is_wp_error($id)) { return $id; }
-    // Forward in the background: a slow messenger must not make the citizen wait or resend.
-    wp_schedule_single_event(time(), 'py137_forward', [$id, 1]);
-    spawn_cron();
+    py137_queue($id);
     return $id;
+}
+
+/** Forwards after the reply is out: a slow messenger must not make the citizen wait or resend. */
+function py137_queue($id) {
+    $finish = '';
+    foreach (['litespeed_finish_request', 'fastcgi_finish_request'] as $name) {
+        if (function_exists($name)) { $finish = $name; break; }
+    }
+    if ($finish === '') {
+        wp_schedule_single_event(time(), 'py137_forward', [$id, 1]);
+        spawn_cron();
+        return;
+    }
+    // WP-Cron can stall for a long time, so it is only the backup here.
+    wp_schedule_single_event(time() + 5 * MINUTE_IN_SECONDS, 'py137_forward', [$id, 1]);
+    add_action('shutdown', function () use ($id, $finish) {
+        ignore_user_abort(true);
+        $finish();
+        do_action('py137_forward', $id, 1);
+        wp_clear_scheduled_hook('py137_forward', [$id, 1]);
+    }, 100);
 }
 
 function py137_digits($text) {

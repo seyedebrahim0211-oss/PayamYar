@@ -2,7 +2,14 @@
 // Run: php wordpress/tests/payamyar-137-test.php — checks the plugin's own logic without WordPress.
 define('ABSPATH', __DIR__);
 $uploads = sys_get_temp_dir() . '/py137-' . bin2hex(random_bytes(6));
-function add_action() {}
+$hooks = [];
+$log = [];
+function add_action($hook, $f) { global $hooks; $hooks[$hook][] = $f; }
+function do_action($hook, ...$args) { global $log; $log[] = [$hook, $args]; }
+function wp_schedule_single_event($at, $hook, $args) { global $log; $log[] = [$at > time() + 60 ? 'later' : 'now', $args]; }
+function wp_clear_scheduled_hook($hook, $args) { global $log; $log[] = ['cleared', $args]; }
+function spawn_cron() { global $log; $log[] = ['cron', []]; }
+define('MINUTE_IN_SECONDS', 60);
 function add_filter() {}
 $options = [];
 function get_option($n, $d = false) { global $options; return $options[$n] ?? $d; }
@@ -51,6 +58,15 @@ foreach (['سلام، ممنون از پیام شما', '1370000 تومان وا
     check(py137_parse_sms($other) === null, 'another message is ignored: ' . $other);
 }
 check(py137_parse_sms("گزارش ۱۳۷\nنقشه: https://maps.google.com/?q=95,57\nشرح: توضیح کافی")['location'] === null, 'an impossible SMS location is dropped');
+
+py137_queue(7);
+check($log === [['now', [7, 1]], ['cron', []]], 'without a way to finish the reply, WP-Cron forwards');
+$log = [];
+eval('function litespeed_finish_request() { global $log; $log[] = ["replied", []]; }');
+py137_queue(8);
+check($log === [['later', [8, 1]]], 'the messenger is not contacted before the reply');
+end($hooks['shutdown'])();
+check($log === [['later', [8, 1]], ['replied', []], ['py137_forward', [8, 1]], ['cleared', [8, 1]]], 'forwarded right after the reply, then the backup is dropped');
 
 $options['hb_settings'] = ['bale_token' => '123456789:AbCdEf'];
 $own = ['bale_token' => '', 'eitaa_token' => 'e', 'site_bale' => 0];
