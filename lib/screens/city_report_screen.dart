@@ -382,6 +382,19 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     };
   }
 
+  InputDecoration _box({String? label, String? hint}) {
+    final theme = Theme.of(context);
+    OutlineInputBorder line(Color color, double width) => OutlineInputBorder(
+      borderRadius: SRadius.all(SRadius.field), borderSide: BorderSide(color: color, width: width));
+    return InputDecoration(labelText: label, hintText: hint, counterText: '', filled: true,
+      fillColor: theme.scaffoldBackgroundColor,
+      hintStyle: TextStyle(fontSize: SType.body, color: theme.colorScheme.onSurfaceVariant),
+      labelStyle: TextStyle(fontSize: SType.body, color: theme.colorScheme.onSurfaceVariant),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      enabledBorder: line(theme.colorScheme.outline.withValues(alpha: .55), 1),
+      focusedBorder: line(theme.colorScheme.primary, 1.8));
+  }
+
   Widget _step(String number, String title, List<Widget> children) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
@@ -416,7 +429,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
             Icon(_icons[value], size: 25, color: selected ? Colors.white : scheme.primary),
             const SizedBox(height: 5),
-            Text(value, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
+            Text(value, textAlign: TextAlign.center, maxLines: 3, overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11.5, height: 1.35, fontWeight: FontWeight.w700, color: color)),
           ])),
       ),
@@ -424,7 +437,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
   }
 
   Widget _categories() {
-    const columns = 4;
+    final columns = MediaQuery.textScalerOf(context).scale(10) > 12 ? 3 : 4;
     const all = CityReport.categories;
     return Column(children: [
       for (var i = 0; i < all.length; i += columns)
@@ -471,19 +484,18 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
               onDeleted: busy ? null : () => setState(() => location = null))),
           const SizedBox(height: 10),
           TextField(controller: place, maxLength: CityReport.maxPlace, minLines: 1, maxLines: 3,
-            decoration: const InputDecoration(labelText: 'نشانی یا نزدیک‌ترین نشانه', counterText: '',
-              hintText: 'مثلاً خیابان امام، روبه‌روی پارک')),
+            decoration: _box(label: 'نشانی یا نزدیک‌ترین نشانه', hint: 'مثلاً خیابان امام، روبه‌روی پارک')),
         ]),
         _step('۳', 'کوتاه توضیح دهید', [
           TextField(controller: details, maxLength: CityReport.maxDetails, minLines: 2, maxLines: 6,
-            decoration: const InputDecoration(hintText: 'مثلاً چراغ معبر از دیشب خاموش است', counterText: '')),
+            decoration: _box(hint: 'مثلاً چراغ معبر از دیشب خاموش است')),
           const SizedBox(height: 10),
           TextField(controller: name, maxLength: CityReport.maxName,
-            decoration: const InputDecoration(labelText: 'نام شما (اختیاری)', counterText: '')),
+            decoration: _box(label: 'نام شما (اختیاری)')),
           if (online) ...[
             const SizedBox(height: 10),
             TextField(controller: phone, keyboardType: TextInputType.phone, textDirection: TextDirection.ltr,
-              decoration: const InputDecoration(labelText: 'شماره تماس برای پیگیری (اختیاری)')),
+              decoration: _box(label: 'شماره تماس برای پیگیری (اختیاری)')),
             const SizedBox(height: 10),
             Align(alignment: AlignmentDirectional.centerStart, child: photo == null
                 ? OutlinedButton.icon(onPressed: busy ? null : _pickPhoto,
@@ -516,7 +528,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
       ]));
   }
 
-  String _when(DateTime d) => '${Jalali.short(d)}، ساعت ${Jalali.time(d)}';
+  String _when(DateTime d) => '${Jalali.dayHeader(d)}، ساعت ${Jalali.time(d)}';
 
   Widget _reportCard(_Filed f) {
     final scheme = Theme.of(context).colorScheme;
@@ -634,7 +646,8 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
         foregroundColor: Colors.white,
         backgroundColor: SColor.tealDeep,
         surfaceTintColor: Colors.transparent,
-        flexibleSpace: const DecoratedBox(decoration: BoxDecoration(gradient: _gradient)),
+        flexibleSpace: const DecoratedBox(
+          decoration: BoxDecoration(gradient: _gradient), child: SizedBox.expand()),
         title: const Row(children: [
           CityLogo(size: 52),
           SizedBox(width: 11),
@@ -654,8 +667,9 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
           indicatorWeight: 3,
           dividerColor: Colors.transparent,
           tabs: [
-            const Tab(text: 'ثبت گزارش'),
-            Tab(text: filed.isEmpty ? 'گزارش‌های من' : 'گزارش‌های من (${Jalali.digits(filed.length)})'),
+            const Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('ثبت گزارش'))),
+            Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text(
+              filed.isEmpty ? 'گزارش‌های من' : 'گزارش‌های من (${Jalali.digits(filed.length)})'))),
           ]),
       ),
       body: TabBarView(controller: tabs, children: [_form(), _reports(filed)]),
