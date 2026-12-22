@@ -85,7 +85,7 @@ Future<void> failedMessageActions(
               autofocus: true,
               minLines: 2,
               maxLines: 7,
-              maxLength: 1000,
+              maxLength: 2000, // same limit as the native queue
               onChanged: (_) => refresh(() {}),
               decoration: const InputDecoration(
                 labelText: 'متن جدید',
@@ -108,7 +108,8 @@ Future<void> failedMessageActions(
         ),
       ),
     );
-    controller.dispose();
+    // The closing dialog still uses the controller during its exit animation.
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
     if (edited == null || edited.isEmpty) return;
     body = edited;
   }

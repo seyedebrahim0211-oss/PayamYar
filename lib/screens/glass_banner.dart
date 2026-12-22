@@ -10,6 +10,7 @@ import '../app_store.dart';
 import '../bank_badge.dart';
 import '../jalali.dart';
 import '../notify_banner.dart';
+import '../security/chat_drafts.dart';
 import '../sms_bridge.dart';
 
 /// Hosts the in-app glass notification above every screen. It owns an [Overlay] so the reply
@@ -156,7 +157,14 @@ class _BannerLayerState extends State<_BannerLayer> with SingleTickerProviderSta
     }
     final name = b.name;
     final sent = await widget.store.send(b.address, text);
-    if (sent != null) widget.store.onNotice?.call('پاسخ به $name در صف ارسال است.');
+    if (sent != null) {
+      widget.store.onNotice?.call('پاسخ به $name در صف ارسال است.');
+    } else if (widget.store.android) {
+      // The banner is already gone: keep the typed reply as this chat's draft.
+      try {
+        if ((await ChatDrafts.read(b.address) ?? '').isEmpty) await ChatDrafts.save(b.address, text);
+      } catch (_) { /* The send error itself was already shown. */ }
+    }
   }
 
   Future<void> _copy(String code) async {

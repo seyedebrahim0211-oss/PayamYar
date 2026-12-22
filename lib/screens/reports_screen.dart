@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../app_settings.dart';
 import '../app_store.dart';
 import '../contacts/contacts_data.dart' show ContactsBridge;
@@ -11,6 +12,7 @@ import '../message_search.dart';
 import '../report_logic.dart';
 import '../sms_bridge.dart';
 import 'birthdays_screen.dart';
+import 'finance_tools.dart';
 import 'widgets.dart';
 
 const _green = Color(0xFF2E9E6A);
@@ -42,7 +44,24 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
   int _bankCacheRevision = -1;
   Map<String, List<AccountBalance>> _bankCache = {};
   List<String> _bankOrder = const [];
-  DateTime? _oldestBalance;
+  // "+key" always counts an account in the total, "-key" never does.
+  static const _choicesKey = 'finance_balance_choices';
+  Set<String> _choices = {};
+
+  Future<void> _loadChoices() async {
+    final p = await SharedPreferences.getInstance();
+    final saved = (p.getStringList(_choicesKey) ?? const <String>[]).toSet();
+    if (mounted && saved.isNotEmpty) setState(() => _choices = saved);
+  }
+
+  Future<void> _setCounted(AccountBalance b, bool counted) async {
+    setState(() => _choices = {
+      for (final c in _choices) if (c.substring(1) != b.key) c,
+      '${counted ? '+' : '-'}${b.key}',
+    });
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList(_choicesKey, _choices.toList());
+  }
 
   void _cacheBanks(ReportData report) {
     if (_bankCacheRevision == report.revision) return;
@@ -53,9 +72,6 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     final totals = groups.map((bank, balances) =>
       MapEntry(bank, FinanceLogic.totalBalance(balances)));
     final order = totals.keys.toList()..sort((a, b) => totals[b]!.compareTo(totals[a]!));
-    _oldestBalance = report.data.balances
-        .map((balance) => balance.updatedAt)
-        .fold<DateTime?>(null, (oldest, date) => oldest == null || date.isBefore(oldest) ? date : oldest);
     _bankCache = groups;
     _bankOrder = order;
     _bankCacheRevision = report.revision;
@@ -65,6 +81,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _loadChoices();
   }
 
   @override
@@ -85,7 +102,8 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
   String _money(int v) => !revealFinancialAmounts ? '••••••' : Jalali.digits(FinanceLogic.formatTomans(v));
 
   Future<void> _share(ReportResult data, PeriodInsight p) async {
-    final text = reportAsText(data, p, period, nameOf: store.displayName, money: _money);
+    final text = reportAsText(data, p, period, nameOf: store.displayName, money: _money,
+        balanceChoices: _choices);
     final ok = await SmsBridge.shareText(text, subject: 'گزارش پیام‌یار', title: 'ارسال گزارش');
     if (!ok) store.onNotice?.call('اشتراک‌گذاری در دسترس نیست.');
   }
@@ -166,10 +184,15 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         _cacheBanks(store.report);
         final byBank = _bankCache;
         final banks = _bankOrder;
+        final counted = data.countedBalances(_choices).toList();
+        final countedKeys = {for (final b in counted) b.key};
         return Scaffold(
           appBar: AppBar(
             title: const Text('گزارش‌ها'),
             actions: [
+              if (store.android)
+                IconButton(tooltip: 'خواندن دوباره همه پیامک‌ها', icon: const Icon(Icons.refresh_rounded),
+                  onPressed: store.loadingAll ? null : store.loadAll),
               if (p != null)
                 IconButton(tooltip: 'اشتراک گزارش', icon: const Icon(Icons.ios_share_rounded), onPressed: () => _share(data, p)),
               PopupMenuButton<String>(
@@ -211,13 +234,14 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               ),
             ),
             const SizedBox(height: 12),
-            if (store.reportPending && data.total == 0)
+            if (store.loadingAll || (store.reportPending && data.total == 0))
               const Padding(padding: EdgeInsets.all(8), child: LinearProgressIndicator()),
             _BalanceHero(
-              total: _money(data.totalBalance),
-              accounts: data.balances.length,
-              banks: banks.length,
-              oldest: _oldestBalance,
+              total: _money(FinanceLogic.totalBalance(counted)),
+              accounts: counted.length,
+              banks: counted.map((b) => b.bank).toSet().length,
+              newest: counted.isEmpty ? null : counted.first.updatedAt,
+              left: data.balances.length - counted.length,
             ),
             const SizedBox(height: 12),
             if (p == null)
@@ -266,6 +290,10 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               const SizedBox(height: 12),
               // ── smart analysis ──
               _InsightsCard(insights: buildInsights(p, period, nameOf: store.displayName, money: _money)),
+              const SizedBox(height: 12),
+              BudgetCard(report: data, money: _money),
+              const SizedBox(height: 12),
+              BillsCard(store: store, bills: data.bills, money: _money),
               const SizedBox(height: 12),
               // ── trend ──
               _Section(
@@ -318,9 +346,9 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
               ],
               // ── balances ──
               _Section(
-                title: 'تازه‌ترین موجودی هر حساب',
+                title: 'موجودی هر بانک',
                 icon: Icons.account_balance_wallet_outlined,
-                subtitle: 'از جدیدترین پیامک دارای موجودی هر حساب؛ موجودی تخمینی محاسبه نمی‌شود.',
+                subtitle: 'از جدیدترین پیامک هر حساب. حساب‌های بدون پیامک در ۹۰ روز اخیر در جمع کل نمی‌آیند؛ با کلید کنار هر حساب آن را تغییر دهید.',
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   if (data.balances.isEmpty)
                     Padding(
@@ -334,12 +362,21 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                         Icon(Icons.account_balance_rounded, color: scheme.primary, size: 20),
                         const SizedBox(width: 8),
                         Expanded(child: Text(bank, style: const TextStyle(fontWeight: FontWeight.w800))),
-                        Text(_money(FinanceLogic.totalBalance(byBank[bank]!)),
+                        Text(_money(FinanceLogic.totalBalance(byBank[bank]!.where((b) => countedKeys.contains(b.key)))),
                             style: TextStyle(fontWeight: FontWeight.w800, color: scheme.primary, fontSize: 12.5)),
                       ]),
                     ),
-                    for (final b in byBank[bank]!) _AccountRow(balance: b, money: _money),
+                    for (final b in byBank[bank]!)
+                      _AccountRow(balance: b, money: _money, counted: countedKeys.contains(b.key),
+                        onCounted: (v) => _setCounted(b, v),
+                        onWrong: () => reportBankSample(context, store, bank: b.bank, sender: b.sender, body: b.body)),
                   ],
+                  for (final u in data.unread)
+                    Row(children: [
+                      Expanded(child: Text('موجودی پیامک ${u.bank} خوانده نشد.', style: TextStyle(fontSize: 12.5, color: scheme.error))),
+                      TextButton(onPressed: () => reportBankSample(context, store, bank: u.bank, sender: u.sender, body: u.body, unread: true),
+                        child: const Text('کمک به اصلاح')),
+                    ]),
                 ]),
               ),
               if (data.months.any((m) => m.deposits > 0 || m.withdrawals > 0)) ...[
@@ -463,7 +500,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
             ],
             const SizedBox(height: 14),
             Text(
-              'موجودی‌ها از متن آخرین پیامک هر حساب خوانده می‌شوند؛ برای مبلغ قطعی، سامانه رسمی بانک را بررسی کنید. '
+              'موجودی‌ها از متن آخرین پیامک هر حساب خوانده می‌شوند و مبلغ بدون واحد، ریال حساب می‌شود؛ برای مبلغ قطعی، سامانه رسمی بانک را بررسی کنید. '
               'همه پردازش‌ها فقط روی گوشی انجام می‌شود.',
               textAlign: TextAlign.center,
               style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
@@ -487,7 +524,7 @@ class _TransactionSearchState extends State<_TransactionSearch> {
   late final _index = [
     for (final entry in widget.transactions)
       (entry, MessageSearch.normalize(
-        '${FinanceLogic.bankOf(entry.sender, '')} ${entry.sender} ${Jalali.short(entry.date)}',
+        '${entry.bank} ${entry.sender} ${Jalali.short(entry.date)}',
       )),
   ];
   String _query = '';
@@ -555,7 +592,7 @@ class _TransactionTile extends StatelessWidget {
         child: Icon(deposit ? Icons.south_west_rounded : Icons.north_east_rounded,
           size: 17, color: color),
       ),
-      title: Text(FinanceLogic.bankOf(entry.sender, '')),
+      title: Text(entry.bank),
       subtitle: Text(Jalali.short(entry.date)),
       trailing: Text('${deposit ? '+' : '−'} $amount',
         style: TextStyle(color: color, fontWeight: FontWeight.w800)),
@@ -884,17 +921,26 @@ class _RankRow extends StatelessWidget {
   }
 }
 
+/// Exact Jalali date and time of a balance, so an old amount is never mistaken for today's.
+String _stamp(DateTime d) {
+  final j = Jalali.fromGregorian(d.year, d.month, d.day);
+  return '${Jalali.digits('${j[0]}/${j[1].toString().padLeft(2, '0')}/${j[2].toString().padLeft(2, '0')}')}'
+      ' ساعت ${Jalali.time(d)}';
+}
+
 class _BalanceHero extends StatelessWidget {
   final String total;
   final int accounts;
   final int banks;
-  final DateTime? oldest;
-  const _BalanceHero({required this.total, required this.accounts, required this.banks, required this.oldest});
+  final DateTime? newest;
+  /// Accounts shown below but not added to the total.
+  final int left;
+  const _BalanceHero({required this.total, required this.accounts, required this.banks,
+      required this.newest, required this.left});
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final stale = oldest != null && DateTime.now().difference(oldest!).inDays > 30;
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -920,11 +966,17 @@ class _BalanceHero extends StatelessWidget {
           alignment: AlignmentDirectional.centerStart,
           child: Text(total, style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w900)),
         ),
-        if (stale)
-          const Padding(
-            padding: EdgeInsets.only(top: 4),
-            child: Text('برخی حساب‌ها بیش از ۳۰ روز است پیامک موجودی نداشته‌اند.',
-                style: TextStyle(color: Color(0xFFFFE2A8), fontSize: 11.5)),
+        if (newest != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('آخرین پیامک موجودی: ${_stamp(newest!)}',
+                style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+          ),
+        if (left > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text('${Jalali.digits(left)} حساب قدیمی یا نامشخص در این جمع نیامده است.',
+                style: const TextStyle(color: Color(0xFFFFE2A8), fontSize: 11.5)),
           ),
       ]),
     );
@@ -934,7 +986,11 @@ class _BalanceHero extends StatelessWidget {
 class _AccountRow extends StatelessWidget {
   final AccountBalance balance;
   final String Function(int) money;
-  const _AccountRow({required this.balance, required this.money});
+  final bool counted;
+  final ValueChanged<bool> onCounted;
+  final VoidCallback onWrong;
+  const _AccountRow({required this.balance, required this.money, required this.counted, required this.onCounted,
+      required this.onWrong});
 
   @override
   Widget build(BuildContext context) {
@@ -959,18 +1015,28 @@ class _AccountRow extends StatelessWidget {
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(balance.label, style: const TextStyle(fontWeight: FontWeight.w700)),
-            Text('به‌روز: ${Jalali.short(balance.updatedAt)}$age',
+            Text('${_stamp(balance.updatedAt)}$age',
                 style: TextStyle(fontSize: 11, color: days > 30 ? scheme.error : scheme.onSurfaceVariant)),
+            if (balance.laterCount > 0)
+              Text('اعلام بانک: ${money(balance.amountTomans)} • با ${Jalali.digits(balance.laterCount)} تراکنش بعدی به‌روز شد',
+                  style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+            if (!counted)
+              Text('در جمع کل حساب نشده', style: TextStyle(fontSize: 11, color: scheme.error)),
+            TextButton(onPressed: onWrong,
+              style: TextButton.styleFrom(padding: EdgeInsets.zero, textStyle: Theme.of(context).textTheme.labelSmall),
+              child: const Text('این موجودی اشتباه است')),
           ]),
         ),
         const SizedBox(width: 7),
         Flexible(
-          child: Text(money(balance.amountTomans),
+          child: Text(money(balance.currentTomans),
               textAlign: TextAlign.left,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontWeight: FontWeight.w800, color: scheme.primary, fontSize: 12.5)),
         ),
+        Tooltip(message: 'حساب شدن در جمع کل',
+          child: Checkbox(value: counted, onChanged: (v) => onCounted(v == true))),
       ]),
     );
   }

@@ -16,6 +16,7 @@ import 'compose_screen.dart';
 import 'compose_tools.dart';
 import 'home_screen.dart';
 import 'birthdays_screen.dart';
+import 'sms_backup_section.dart';
 import 'notification_style_screen.dart';
 import 'support_pages.dart';
 import 'support_inbox_screen.dart';
@@ -198,7 +199,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: 'خواندن همه پیام‌ها', subtitle: 'علامت‌گذاری همه گفتگوها به‌عنوان خوانده‌شده',
                 onTap: store.markAllRead),
               SettingsTile(icon: Icons.backup_outlined, color: const Color(0xFF3A7CA5),
-                title: 'پشتیبان تنظیمات', subtitle: 'انتقال تنظیمات، امضا و پیام‌های آماده به گوشی دیگر',
+                title: 'پشتیبان پیامک‌ها و تنظیمات', subtitle: 'فایل رمزدار پیامک‌ها برای تعویض گوشی',
                 onTap: () => _open(BackupPage(store: store, settings: settings))),
             ]),
             const SizedBox(height: 12),
@@ -829,13 +830,14 @@ class BackupPage extends StatelessWidget {
   const BackupPage({super.key, required this.store, required this.settings});
   @override
   Widget build(BuildContext context) => _Page(
-    title: 'پشتیبان تنظیمات',
+    title: 'پشتیبان پیامک‌ها و تنظیمات',
     listenable: settings,
     children: (context) {
       final scheme = Theme.of(context).colorScheme;
       return [
-        const Padding(padding: EdgeInsets.fromLTRB(8, 12, 8, 4), child: Text(
-          'پشتیبان شامل تنظیمات، امضا و پیام‌های آماده شماست؛ متن پیامک‌ها و مخاطبان در آن نیست. '
+        SmsBackupSection(store: store),
+        const Padding(padding: EdgeInsets.fromLTRB(8, 16, 8, 4), child: Text(
+          'پشتیبان تنظیمات جداست و شامل تنظیمات، امضا و پیام‌های آماده شماست؛ متن پیامک‌ها و مخاطبان در آن نیست. '
           'پیش از حذف برنامه یا تعویض گوشی آن را برای خودتان بفرستید و بعد با «بازیابی» برگردانید.',
           style: TextStyle(height: 1.8))),
         SettingsGroup(children: [

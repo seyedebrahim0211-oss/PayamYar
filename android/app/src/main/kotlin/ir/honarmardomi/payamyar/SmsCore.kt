@@ -117,7 +117,9 @@ object SmsCore {
         } catch (_: SecurityException) { null }
         val selected = when {
             requested >= 0 -> requested
-            remembered >= 0 -> remembered
+            // Android renumbers subscriptions when a SIM is replaced. A stale remembered
+            // default must not block every notification reply and birthday SMS forever.
+            remembered >= 0 && active.contains(remembered) -> remembered
             else -> slotOne ?: active.first()
         }
         check(active.contains(selected)) { "سیم‌کارت انتخابی دیگر فعال نیست؛ دوباره انتخاب کنید." }
@@ -127,7 +129,8 @@ object SmsCore {
     @Synchronized fun queue(c: Context, address: String, body: String, sim: Int, delayMs: Long = 5000, group: Boolean = false, groupTime: Long? = null): String {
         requireDefault(c)
         require(delayMs in 0L..(30L * 24 * 60 * 60 * 1000)) { "زمان ارسال باید حداکثر ۳۰ روز آینده باشد." }
-        val to = address.map { it.digitToIntOrNull()?.digitToChar() ?: it }.joinToString("").replace(Regex("[\\s()-]"), "")
+        val to = address.map { it.digitToIntOrNull()?.digitToChar() ?: it }.joinToString("")
+            .replace(Regex("[\\s\\u00A0\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF()-]"), "")
         require(Regex("^\\+?[0-9]{3,15}$").matches(to)) { "شماره گیرنده معتبر نیست." }
         require(body.isNotBlank() && body.length <= 2000) { "متن باید بین ۱ تا ۲۰۰۰ نویسه باشد." }
         check(ContextCompat.checkSelfPermission(c, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) { "مجوز ارسال پیامک لازم است." }
@@ -159,13 +162,38 @@ object SmsCore {
                     prefs(c).all.entries.filter { it.key.startsWith("group:") && it.value is Long }
                         .map { it.value as Long }.minOrNull() ?: due
                 scheduleGroup(c.applicationContext, minOf(due, earliest))
-            } else arm(c, id, due)
+            } else {
+                arm(c, id, due)
+                // Without the exact-alarm permission (off by default on Android 14+) the alarm
+                // may fire minutes late, so a short undo window also gets an in-process timer.
+                // dispatch() is idempotent: whichever wakes first sends, the other does nothing.
+                if (delayMs <= SHORT_DELAY_MS) startShortTimer(c.applicationContext, id, delayMs)
+            }
         } catch (e: RuntimeException) {
             prefs(c).edit().remove("queue:$id").remove("group:$id").remove("status:$id").remove("t:$id").commit()
             throw e
         }
         return id
     }
+    private const val SHORT_DELAY_MS = 10_000L
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    /** Keeps the CPU on for one short queue step; always released by its own timeout. */
+    private fun holdAwake(c: Context, millis: Long) {
+        runCatching {
+            val lock = wakeLock ?: c.applicationContext.getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "payamyar:sms-queue")
+                .also { it.setReferenceCounted(false); wakeLock = it }
+            lock.acquire(millis)
+        }
+    }
+
+    private fun startShortTimer(c: Context, id: String, delayMs: Long) {
+        holdAwake(c, delayMs + 5_000L)
+        groupWorker.schedule(Runnable { runCatching { dispatch(c, id) } },
+            delayMs + 100L, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
     private const val GROUP_WAKE = "group-wake"
     private val groupWorker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
     private var groupTimer: java.util.concurrent.ScheduledFuture<*>? = null
@@ -252,6 +280,9 @@ object SmsCore {
         if (groupDue <= due && groupTimer?.isDone == false) return
         arm(c, GROUP_WAKE, due)
         groupTimer?.cancel(false)
+        // Only between paced recipients, never while waiting for a missing SIM/permission.
+        val wait = due - System.currentTimeMillis()
+        if (wait <= BULK_ACK_TIMEOUT_MS) holdAwake(c, wait.coerceAtLeast(0L) + 5_000L)
         groupDue = due
         groupTimer = groupWorker.schedule({ drainGroup(c) },
             (due - System.currentTimeMillis()).coerceAtLeast(0), java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -267,10 +298,11 @@ object SmsCore {
         val active = p.getString("bulk.active", null)
         if (active != null) {
             val started = p.getLong("bulk.activeAt", now)
-            if (now - started >= BULK_ACK_TIMEOUT_MS) {
+            if (BulkQueuePolicy.gateExpired(started, now)) {
                 val old = status(c, active)
-                if (old == "queued") {
-                    // Crashed before dispatch removed the queued item: no attempt.
+                if (BulkQueuePolicy.releaseWithoutOutcome(old)) {
+                    // Crashed before dispatch removed the queued item, or it was cancelled
+                    // in that state: no radio attempt exists, so just open the gate.
                     check(p.edit().remove("bulk.active").remove("bulk.activeAt")
                         .putLong("bulk.nextAt", now + BULK_GAP_MS).commit())
                     val earliest = p.all.entries.filter {
@@ -306,7 +338,8 @@ object SmsCore {
         val withinWindow = window > 0L && now >= window && now - window < BULK_WINDOW_MS
         val count = if (withinWindow) p.getInt("bulk.windowCount", 0) else 0
         val windowLimit = if (count >= BULK_WINDOW_LIMIT) window + BULK_WINDOW_MS else now
-        val due = maxOf(first.value as Long, p.getLong("bulk.nextAt", 0L), windowLimit)
+        val due = maxOf(first.value as Long,
+            BulkQueuePolicy.saneNextAt(p.getLong("bulk.nextAt", 0L), now), windowLimit)
         if (due > now) { scheduleGroup(c, due); return }
         val id = first.key.removePrefix("group:")
         val raw = p.getString("queue:$id", null)
@@ -437,31 +470,89 @@ object SmsCore {
         val active = p.getString("bulk.active", null)
         if (active != null) {
             scheduleGroup(c.applicationContext,
-                maxOf(now, p.getLong("bulk.activeAt", now) + BULK_ACK_TIMEOUT_MS))
+                maxOf(now, minOf(now, p.getLong("bulk.activeAt", now)) + BULK_ACK_TIMEOUT_MS))
             return
         }
         val first = p.all.entries.filter { it.key.startsWith("group:") && it.value is Long }
             .map { it.value as Long }.minOrNull()
         if (first != null) scheduleGroup(c.applicationContext,
-            maxOf(now, first, p.getLong("bulk.nextAt", 0L)))
+            maxOf(now, first, BulkQueuePolicy.saneNextAt(p.getLong("bulk.nextAt", 0L), now)))
     }
 
-    /** Restore future scheduled sends. Never duplicate an ambiguous in-flight SMS.
-     * The paced bulk queue persists separately and survives an app/process restart. */
-    @Synchronized fun recover(c: Context) {
-        val now = System.currentTimeMillis()
+    /** Keeps a never-attempted text visible under "ارسال‌نشده‌ها" instead of losing it. */
+    fun recordFailed(c: Context, address: String, body: String, time: Long = System.currentTimeMillis()): Boolean {
+        if (!isDefault(c) || address.isBlank() || body.isBlank()) return false
+        return runCatching {
+            c.contentResolver.insert(Telephony.Sms.CONTENT_URI, ContentValues().apply {
+                put("address", address); put("body", body); put("date", time)
+                put("read", 1); put("seen", 1); put("type", 5); put("status", 64)
+                put("thread_id", Telephony.Threads.getOrCreateThreadId(c, address))
+            }) != null
+        }.getOrDefault(false)
+    }
+
+    /** A single send whose radio callback never came must not show "sending" forever.
+     * It becomes "unconfirmed" (not failed, never retried); a late callback still wins. */
+    @Synchronized fun settleStale(c: Context) {
         val p = prefs(c)
-        p.all.keys.filter { it.startsWith("queue:") }.forEach { key ->
-            val id = key.removePrefix("queue:")
-            val entry = runCatching { JSONObject(SecureVault.decryptQueue(p.getString(key, "{}")!!)) }.getOrNull()
-            when {
-                p.contains("group:$id") && entry != null -> Unit
-                entry != null && entry.optBoolean("scheduled") && entry.optLong("due") > now + 5000 ->
-                    arm(c, id, entry.getLong("due"))
-                else -> p.edit().remove(key).remove("group:$id")
-                    .putString("status:$id", "cancelled_after_restart").commit()
+        val now = System.currentTimeMillis()
+        val all = p.all
+        all.entries.filter { it.key.startsWith("status:") && it.value == "pending" }.forEach { entry ->
+            val id = entry.key.removePrefix("status:")
+            if (all["bulk.active"] == id) return@forEach // the bulk gate has its own timeout
+            if (!BulkQueuePolicy.staleAttempt((all["t:$id"] as? Long) ?: 0L, now)) return@forEach
+            p.edit().putString("status:$id", "send_unconfirmed").commit()
+            val row = all["row:$id"] as? String
+            if (row != null && isDefault(c)) runCatching {
+                c.contentResolver.update(Uri.parse(row), ContentValues().apply {
+                    put("status", Telephony.TextBasedSmsColumns.STATUS_NONE) }, null, null)
             }
         }
+    }
+
+    /** Runs when the app opens. A force-stop deletes every alarm, which used to leave
+     * single and scheduled messages "queued" forever. */
+    @Synchronized fun resume(c: Context) {
+        recoverBulk(c)
+        settleStale(c)
+        // Without the SMS role nothing can be sent or recorded; keep the queue intact.
+        if (isDefault(c)) recoverSingles(c, afterBoot = false)
+        prune(c)
+    }
+
+    private fun recoverSingles(c: Context, afterBoot: Boolean) {
+        val now = System.currentTimeMillis()
+        val p = prefs(c)
+        var expired = 0
+        p.all.keys.filter { it.startsWith("queue:") }.forEach { key ->
+            val id = key.removePrefix("queue:")
+            if (p.contains("group:$id")) return@forEach
+            val entry = runCatching { JSONObject(SecureVault.decryptQueue(p.getString(key, "{}")!!)) }.getOrNull()
+            if (entry == null) {
+                p.edit().remove(key).putString("status:$id", "cancelled_after_restart").commit()
+                return@forEach
+            }
+            val due = entry.optLong("due")
+            when (BulkQueuePolicy.recoverSingle(due, now, entry.optBoolean("scheduled"), afterBoot)) {
+                BulkQueuePolicy.Recovery.ARM -> arm(c, id, due)
+                BulkQueuePolicy.Recovery.SEND -> dispatch(c, id)
+                BulkQueuePolicy.Recovery.EXPIRE -> {
+                    p.edit().remove(key).putString("status:$id",
+                        "send_failed:زمان ارسال گذشت و پیام فرستاده نشد.").commit()
+                    recordFailed(c, entry.optString("to"), entry.optString("body"))
+                    expired++
+                }
+            }
+        }
+        if (expired > 0) notify(c, 5, "پیام زمان‌گذشته ارسال نشد",
+            "$expired پیام در زمان خود ارسال نشد. متن آن در «ارسال‌نشده‌ها» است تا اگر خواستید دوباره بفرستید.")
+    }
+
+    /** After reboot: restore future scheduled sends. Never duplicate an ambiguous in-flight SMS.
+     * The paced bulk queue persists separately and survives an app/process restart. */
+    @Synchronized fun recover(c: Context) {
+        settleStale(c)
+        if (isDefault(c)) recoverSingles(c, afterBoot = true)
         recoverBulk(c)
     }
     /** Read native queued messages so their scheduled state remains visible after app restart. */
@@ -487,7 +578,8 @@ object SmsCore {
         }
         if (System.currentTimeMillis() < item.getLong("due")) { arm(c, id, item.getLong("due")); return }
         // Commit before the radio call: never automatically retry an ambiguous send.
-        check(prefs(c).edit().remove("queue:$id").remove("group:$id").putString("status:$id", "pending").commit())
+        check(prefs(c).edit().remove("queue:$id").remove("group:$id").putString("status:$id", "pending")
+            .putLong("t:$id", System.currentTimeMillis()).commit())
         if (prefs(c).getString("bulk.active", null) == id) {
             prefs(c).edit().putString("bulk.recipientSuffix", item.getString("to").takeLast(4)).apply()
         }
@@ -519,12 +611,21 @@ object SmsCore {
             } else {
                 manager.sendMultipartTextMessage(item.getString("to"), null, parts, callbacks(false), callbacks(true))
             }
+            // Bookkeeping only: an error here must never mark an already sent SMS as failed.
+            val app = c.applicationContext
+            runCatching {
+                groupWorker.schedule(Runnable { runCatching { settleStale(app) } },
+                    BulkQueuePolicy.STALE_ATTEMPT_MS + 1_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
         } catch (e: Exception) {
             val reason = (e.message ?: e.javaClass.simpleName).take(180)
             prefs(c).edit().putString("status:$id", "send_failed:$reason").commit()
             if (row != null && isDefault(c)) runCatching {
                 c.contentResolver.update(row, ContentValues().apply { put("type", 5); put("status", 64) }, null, null)
             }
+            // The SIM/permission check failed before a provider row existed: keep the text.
+            else if (row == null) recordFailed(c, item.getString("to"), item.getString("body"),
+                item.optLong("groupTime", System.currentTimeMillis()))
             notify(c, id.hashCode(), "ارسال پیامک انجام نشد", "پیام‌یار را باز کنید و وضعیت سیم‌کارت و مجوزها را بررسی کنید.")
         }
     }
@@ -736,6 +837,7 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 SmsCore.recover(context)
                 try { Birthdays.run(context) } catch (_: Exception) { }
+                try { Bills.run(context) } catch (_: Exception) { }
                 SmsCore.prune(context)
                 SmsCore.drainAndReschedule(context, 15 * 60_000L)
             } catch (_: Exception) {
@@ -790,8 +892,18 @@ class RespondService : Service() {
         val recipients = intent?.data?.schemeSpecificPart.orEmpty().substringBefore('?')
             .split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }.take(20)
         val body = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        recipients.forEach { to -> try { SmsCore.queue(this, to, body, -1) } catch (_: Exception) { } }
-        stopSelf(startId)
+        Thread {
+            try {
+                // This service has no undo UI and its process may be frozen at once: send now.
+                recipients.forEach { to ->
+                    try { SmsCore.dispatch(this, SmsCore.queue(this, to, body, -1, 0)) }
+                    catch (_: Exception) {
+                        SmsCore.recordFailed(this, to, body)
+                        SmsCore.notify(this, 4, "پاسخ ارسال نشد", "سیم‌کارت و مجوز پیامک را در پیام‌یار بررسی کنید.")
+                    }
+                }
+            } finally { stopSelf(startId) }
+        }.start()
         return START_NOT_STICKY
     }
 }

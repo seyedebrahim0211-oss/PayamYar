@@ -536,13 +536,20 @@ class NotifyActionReceiver : BroadcastReceiver() {
                     try {
                         // The settings preview uses a non-dialable sample ID: never send to it.
                         if (intent.action == Notifier.ACTION_REPLY && !reply.isNullOrBlank() && address != Notifier.PREVIEW_ADDRESS) {
-                            val id = SmsCore.queue(context, address, reply, -1, 0)
-                            SmsCore.dispatch(context, id)
+                            try {
+                                SmsCore.dispatch(context, SmsCore.queue(context, address, reply, -1, 0))
+                            } catch (_: Exception) {
+                                // Android clears the reply box, so the typed text must be kept here.
+                                val kept = SmsCore.recordFailed(context, address, reply)
+                                SmsCore.notify(context, 4, "پاسخ ارسال نشد", if (kept)
+                                    "متن شما در «ارسال‌نشده‌ها» نگه داشته شد؛ سیم‌کارت و مجوز پیامک را بررسی کنید."
+                                    else "پیام‌یار را باز کنید و دوباره تلاش کنید.")
+                            }
                         }
-                        if (address != Notifier.PREVIEW_ADDRESS) SmsCore.markAddressRead(context, address)
+                        // A read-flag error after a successful send must not be reported as "not sent".
+                        if (address != Notifier.PREVIEW_ADDRESS) runCatching { SmsCore.markAddressRead(context, address) }
                         Notifier.cancel(context, address)
                     } catch (_: Exception) {
-                        SmsCore.notify(context, 4, "پاسخ ارسال نشد", "پیام‌یار را باز کنید و دوباره تلاش کنید.")
                     } finally {
                         pending.finish()
                     }

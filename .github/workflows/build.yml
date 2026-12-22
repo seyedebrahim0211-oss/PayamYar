@@ -30,6 +30,8 @@ jobs:
       - run: flutter create --project-name payamyar --org ir.honarmardomi --platforms android --no-overwrite .
       - run: flutter pub get
       - run: flutter analyze
+      - name: Check the city report plugin
+        run: php -l wordpress/payamyar-137/payamyar-137.php && php wordpress/tests/payamyar-137-test.php
       - run: flutter test
         env:
           PAYAMYAR_PREVIEW_DIR: ${{ runner.temp }}/notification-preview
@@ -114,7 +116,15 @@ jobs:
 
       - name: Test native SMS callback and queue policies
         shell: bash
-        run: cd android && ./gradlew :app:testDebugUnitTest --no-daemon
+        run: |
+          cd android
+          # Only the plugin download is retried (Maven 429/timeouts); a failing test is never rerun.
+          for attempt in 1 2 3 4; do
+            if ./gradlew help --no-daemon -q; then break; fi
+            if [ "$attempt" -eq 4 ]; then echo "::error::Gradle plugins could not be resolved."; exit 1; fi
+            sleep $((15 * attempt))
+          done
+          ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Verify release build with disposable test-only signing key (never publish)
         if: github.event_name == 'pull_request'

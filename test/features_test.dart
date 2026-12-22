@@ -88,6 +88,9 @@ void main() {
 
   testWidgets('long-press menu pins a conversation to the top', (tester) async {
     SharedPreferences.setMockInitialValues({});
+    // The fixed city card leaves the last row below the default 600 px test screen.
+    tester.view.physicalSize = const Size(2400, 2400); // 800 x 800 logical
+    addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(const PayamYar());
     await tester.pumpAndSettle();
     await tester.longPress(find.text('فروشگاه'));
