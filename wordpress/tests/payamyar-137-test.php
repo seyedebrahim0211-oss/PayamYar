@@ -4,6 +4,8 @@ define('ABSPATH', __DIR__);
 $uploads = sys_get_temp_dir() . '/py137-' . bin2hex(random_bytes(6));
 function add_action() {}
 function add_filter() {}
+$options = [];
+function get_option($n, $d = false) { global $options; return $options[$n] ?? $d; }
 function sanitize_textarea_field($v) { return trim(strip_tags($v)); }
 function sanitize_text_field($v) { return trim(preg_replace('/[\r\n\t ]+/', ' ', strip_tags($v))); }
 function trailingslashit($v) { return rtrim($v, '/') . '/'; }
@@ -21,6 +23,26 @@ check(py137_location(new Fake(['lat' => 35.6997381, 'lng' => 51.338097])) === [3
 check(abs(py137_meters([35.7, 51.3], [35.7009, 51.3]) - 100) < 2, 'distance in metres');
 check(py137_place_key('سایر', 'خیابان امام، پلاک 2') === py137_place_key('سایر', 'خيابان  امام پلاک 2'), 'spelling variants are one place');
 check(count(py137_recipients("bale:12345\neitaa:my_channel\nhttp://evil\nbale:12345")) === 2, 'recipients');
+
+// The exact text the app sends (CityReport.text), also with its lines joined by the panel.
+$sms = "گزارش ۱۳۷ (آزمایشی)\nنوع: روشنایی\nمحل: خیابان امام، کوچه ۲\nنقشه: https://maps.google.com/?q=33.86832,57.42891\nشرح: چراغ سوخته است\nنزدیک پل";
+$r = py137_parse_sms($sms);
+check($r['category'] === 'روشنایی' && $r['place'] === 'خیابان امام، کوچه ۲' && $r['location'] === [33.86832, 57.42891], 'an app SMS is read');
+check($r['details'] === "چراغ سوخته است\nنزدیک پل", 'the whole description is kept');
+$joined = py137_parse_sms(str_replace("\n", ' ', $sms));
+check([$joined['category'], $joined['place'], $joined['location']] === [$r['category'], $r['place'], $r['location']], 'joined lines are read the same');
+check(py137_parse_sms('137 چاله بزرگ جلوی مدرسه')['details'] === 'چاله بزرگ جلوی مدرسه', 'free text after 137');
+check(py137_parse_sms("گزارش 137\nنوع: چیز دیگر\nشرح: توضیح کافی")['category'] === 'سایر', 'an unknown kind becomes other');
+foreach (['سلام، ممنون از پیام شما', '1370000 تومان واریز شد', '137', 'لغو', ''] as $other) {
+    check(py137_parse_sms($other) === null, 'another message is ignored: ' . $other);
+}
+check(py137_parse_sms("گزارش ۱۳۷\nنقشه: https://maps.google.com/?q=95,57\nشرح: توضیح کافی")['location'] === null, 'an impossible SMS location is dropped');
+
+$options['hb_settings'] = ['bale_token' => '123456789:AbCdEf'];
+$own = ['bale_token' => '', 'eitaa_token' => 'e', 'site_bale' => 0];
+check(py137_token('bale', $own) === '', 'the site bot is not used unless chosen');
+check(py137_token('bale', ['site_bale' => 1] + $own) === '123456789:AbCdEf', 'the site bot is used when chosen');
+check(py137_token('bale', ['site_bale' => 1, 'bale_token' => 'mine'] + $own) === 'mine', 'an own token wins');
 
 $image = imagecreatetruecolor(40, 30);
 ob_start(); imagejpeg($image); $jpeg = ob_get_clean() . '<?php evil();';

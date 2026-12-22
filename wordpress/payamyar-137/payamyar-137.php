@@ -2,7 +2,7 @@
 /**
  * Plugin Name: PayamYar 137 (Trial)
  * Description: دریافت گزارش‌های آزمایشی سامانه ۱۳۷ از پیام‌یار و ارسال آن به بله و ایتا برای افرادی که مدیر تعیین می‌کند.
- * Version: 0.1.0
+ * Version: 0.2.0
  * Requires at least: 5.8
  * Requires PHP: 7.4
  */
@@ -20,7 +20,17 @@ const PY137_STATUSES = ['new' => 'ثبت شد', 'review' => 'در حال برر�
 function py137_settings() {
     return wp_parse_args(get_option(PY137_OPTION, []), [
         'enabled' => 0, 'sms_number' => '', 'bale_token' => '', 'eitaa_token' => '', 'recipients' => '',
+        'sms_in' => 0, 'sms_key' => '', 'site_bale' => 0,
     ]);
+}
+
+/** The plugin's own token, or the site's existing Bale bot when the admin chose to share it. */
+function py137_token($service, $settings) {
+    if ($service !== 'bale') { return $settings['eitaa_token']; }
+    if ($settings['bale_token'] !== '' || !$settings['site_bale']) { return $settings['bale_token']; }
+    $site = get_option('hb_settings', []);
+    $token = is_array($site) ? ($site['bale_token'] ?? '') : '';
+    return is_string($token) && preg_match('/^[A-Za-z0-9:_\-]{10,200}$/', trim($token)) ? trim($token) : '';
 }
 
 /** "bale:123456" or "eitaa:channel_id" per line. Everything else is ignored. */
@@ -55,12 +65,16 @@ add_action('rest_api_init', function () {
         'methods' => 'GET', 'permission_callback' => '__return_true',
         'callback' => function () {
             $s = py137_settings();
-            return ['enabled' => (bool) $s['enabled'], 'sms_number' => $s['enabled'] ? $s['sms_number'] : ''];
+            return ['enabled' => (bool) $s['enabled'], 'sms_number' => $s['enabled'] || $s['sms_in'] ? $s['sms_number'] : ''];
         },
     ]);
     // Public on purpose: citizens have no account. Protected by validation and rate limits.
     register_rest_route('payamyar-137/v1', '/reports', [
         'methods' => 'POST', 'permission_callback' => '__return_true', 'callback' => 'py137_create',
+    ]);
+    // Called by the SMS panel for each message received on the reports line.
+    register_rest_route('payamyar-137/v1', '/sms', [
+        'methods' => 'GET, POST', 'permission_callback' => '__return_true', 'callback' => 'py137_sms_in',
     ]);
     // Codes are easy to guess, so the status needs the report's own 128-bit key.
     register_rest_route('payamyar-137/v1', '/reports/(?P<id>\d+)', [
@@ -244,36 +258,121 @@ function py137_create(WP_REST_Request $request) {
     }
     $duplicate_of = py137_find_duplicate($category, $place, $location);
     $photo = py137_store_photo($request->get_param('photo'));
+    $id = py137_insert(compact('category', 'place', 'details', 'phone', 'location', 'photo', 'duplicate_of')
+        + ['request' => hash('sha256', $request_id)]);
+    if (is_wp_error($id)) {
+        return new WP_Error('py137_store', 'ذخیره گزارش انجام نشد.', ['status' => 500]);
+    }
+    return new WP_REST_Response(['code' => '137-' . $id, 'duplicate' => $duplicate_of > 0], 201);
+}
+
+/** Stores one checked report and queues it for the messengers. Returns its ID or WP_Error. */
+function py137_insert($r) {
+    ['category' => $category, 'place' => $place, 'details' => $details, 'phone' => $phone,
+        'location' => $location, 'photo' => $photo, 'duplicate_of' => $duplicate_of] = $r;
     $text = "نوع: $category" . ($place === '' ? '' : "\nمحل: $place")
         . ($location ? "\nنقشه: https://maps.google.com/?q={$location[0]},{$location[1]}" : '')
         . "\nشرح: $details" . ($phone === '' ? '' : "\nتماس: $phone")
+        . (isset($r['from']) ? "\nروش: پیامک" : '')
         . ($duplicate_of ? "\nاحتمالاً تکرار گزارش 137-$duplicate_of" : '');
-    $meta = ['_py137_request' => hash('sha256', $request_id), '_py137_category' => $category, '_py137_status' => 'new'];
+    $meta = ['_py137_request' => $r['request'], '_py137_category' => $category, '_py137_status' => 'new'];
     if ($location) { $meta['_py137_lat'] = $location[0]; $meta['_py137_lng'] = $location[1]; }
     if (mb_strlen($place) >= 5) { $meta['_py137_place'] = py137_place_key($category, $place); }
     if ($photo !== '') { $meta['_py137_photo'] = $photo; }
     if ($duplicate_of) { $meta['_py137_dup_of'] = $duplicate_of; }
+    if (isset($r['from'])) { $meta['_py137_from'] = $r['from']; }
     $id = wp_insert_post(wp_slash([
         'post_type' => PY137_TYPE, 'post_status' => 'private',
-        'post_title' => $category . ' — ' . ($place === '' ? 'موقعیت روی نقشه' : mb_substr($place, 0, 60)), 'post_content' => $text,
+        'post_title' => $category . ' — ' . ($place === '' ? ($location ? 'موقعیت روی نقشه' : 'بدون محل') : mb_substr($place, 0, 60)), 'post_content' => $text,
         'meta_input' => $meta,
     ]), true);
-    if (is_wp_error($id)) {
-        return new WP_Error('py137_store', 'ذخیره گزارش انجام نشد.', ['status' => 500]);
-    }
+    if (is_wp_error($id)) { return $id; }
     // Forward in the background: a slow messenger must not make the citizen wait or resend.
     wp_schedule_single_event(time(), 'py137_forward', [$id, 1]);
     spawn_cron();
-    return new WP_REST_Response(['code' => '137-' . $id, 'duplicate' => $duplicate_of > 0], 201);
+    return $id;
+}
+
+function py137_digits($text) {
+    return strtr($text, array_combine(
+        ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹', '٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'],
+        array_merge(range(0, 9), range(0, 9))));
+}
+
+/** Reads the app's SMS report, or free text starting with "137". Null for any other message. */
+function py137_parse_sms($text) {
+    $text = trim(mb_substr(sanitize_textarea_field($text), 0, 1500));
+    if (!preg_match('/^(?:گزارش\s*)?(?:137|۱۳۷|١٣٧)(?![0-9۰-۹٠-٩])(?:\s*\(آزمایشی\))?[\s:،\-]*/u', $text, $m)) { return null; }
+    $rest = trim(substr($text, strlen($m[0])));
+    // Panels may join the lines, so a field ends where the next label starts.
+    $field = function ($name) use ($rest) {
+        return preg_match('/(?:^|\s)' . $name . ':\s*(.*?)(?=\s(?:نوع|محل|نقشه|شرح):|$)/su', $rest, $m)
+            ? sanitize_text_field($m[1]) : '';
+    };
+    $plain = function ($v) { return str_replace(['ي', 'ك'], ['ی', 'ک'], $v); };
+    $category = 'سایر';
+    foreach (PY137_CATEGORIES as $known) {
+        if ($plain($field('نوع')) === $plain($known)) { $category = $known; }
+    }
+    $location = null;
+    if (preg_match('/[?&]q=(-?\d{1,2}(?:\.\d+)?),(-?\d{1,3}(?:\.\d+)?)/', py137_digits($field('نقشه')), $m)
+        && abs((float) $m[1]) <= 90 && abs((float) $m[2]) <= 180) {
+        $location = [round((float) $m[1], 6), round((float) $m[2], 6)];
+    }
+    // The description is the last field and is free text; it may itself contain a label.
+    $details = preg_match('/(?:^|\s)شرح:\s*(.+)$/su', $rest, $m) ? $m[1] : $rest;
+    $details = trim(mb_substr($details, 0, 500));
+    if (mb_strlen($details) < 5) { return null; }
+    return ['category' => $category, 'place' => trim(mb_substr($field('محل'), 0, 150)), 'details' => $details,
+        'location' => $location];
+}
+
+/** The SMS panel only needs a short "OK"; anything else can switch the forwarding off. */
+function py137_sms_ok() {
+    nocache_headers();
+    header('Content-Type: text/plain; charset=utf-8');
+    echo 'OK';
+    exit;
+}
+
+function py137_sms_in(WP_REST_Request $request) {
+    $s = py137_settings();
+    $ip = isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : '';
+    $key = $request->get_param('key');
+    if (!$s['sms_in'] || $s['sms_key'] === '' || !is_string($key) || !hash_equals($s['sms_key'], $key)) {
+        if (py137_limited('smskey' . $ip, 30, HOUR_IN_SECONDS)) {
+            return new WP_Error('py137_limited', 'درخواست‌ها زیاد است.', ['status' => 429]);
+        }
+        return new WP_Error('py137_missing', 'پیدا نشد.', ['status' => 404]);
+    }
+    $body = $request->get_param('body');
+    $from = $request->get_param('from');
+    $from = preg_replace('/[^0-9]/', '', py137_digits(is_string($from) ? $from : ''));
+    $report = is_string($body) ? py137_parse_sms($body) : null;
+    // The same line also gets replies to the office's other messages: those are not ours.
+    if ($report === null || strlen($from) < 3) { py137_sms_ok(); }
+    // A repeated delivery of one SMS is one report. Keyed hash: the number cannot be recovered from it.
+    $hash = hash_hmac('sha256', $from . '|' . trim($body) . '|' . gmdate('Y-m-d'), $s['sms_key']);
+    if (get_posts(['post_type' => PY137_TYPE, 'post_status' => 'any', 'numberposts' => 1, 'fields' => 'ids',
+        'meta_key' => '_py137_request', 'meta_value' => $hash])) { py137_sms_ok(); }
+    // A dropped message still stays in the SMS panel's own inbox.
+    if (py137_limited('from' . $from, 10, HOUR_IN_SECONDS) || py137_limited('all', 300, HOUR_IN_SECONDS)) { py137_sms_ok(); }
+    $place = $report['place'];
+    $known = $report['location'] || mb_strlen($place) >= 5;
+    $id = py137_insert($report + ['phone' => '', 'photo' => '', 'request' => $hash,
+        // The full number is neither stored here nor sent to anyone.
+        'from' => substr($from, -4),
+        'duplicate_of' => $known ? py137_find_duplicate($report['category'], $place, $report['location']) : 0]);
+    if (is_wp_error($id)) { return new WP_Error('py137_store', 'ذخیره گزارش انجام نشد.', ['status' => 500]); }
+    py137_sms_ok();
 }
 
 /** Returns true only when the messenger itself confirmed the message. */
 function py137_send($service, $chat, $text, $settings) {
+    $token = py137_token($service, $settings);
     if ($service === 'bale') {
-        $token = $settings['bale_token'];
         $url = 'https://tapi.bale.ai/bot' . $token . '/sendMessage';
     } else {
-        $token = $settings['eitaa_token'];
         $url = 'https://eitaayar.ir/api/' . $token . '/sendMessage';
     }
     if ($token === '') { return false; }
@@ -285,7 +384,7 @@ function py137_send($service, $chat, $text, $settings) {
 
 /** Best effort after the text was delivered; the photo also stays in the site's admin panel. */
 function py137_send_photo($service, $chat, $caption, $path, $settings) {
-    $token = $settings[$service === 'bale' ? 'bale_token' : 'eitaa_token'];
+    $token = py137_token($service, $settings);
     if ($token === '') { return; }
     [$url, $field] = $service === 'bale'
         ? ['https://tapi.bale.ai/bot' . $token . '/sendPhoto', 'photo']
@@ -357,6 +456,10 @@ function py137_box($post) {
         echo '<p>' . esc_html("تکرار گزارش 137-$original است؛ شهروند وضعیت همان گزارش را می‌بیند.") . ' <a href="'
             . esc_url(admin_url('post.php?action=edit&post=' . $original)) . '">باز کردن</a></p>';
     }
+    $from = (string) get_post_meta($post->ID, '_py137_from', true);
+    if ($from !== '') {
+        echo '<p>' . esc_html("با پیامک رسیده است (چهار رقم آخر فرستنده: $from).") . '</p>';
+    }
     echo '<p><label>وضعیت<br><select name="py137_status" style="width:100%">';
     foreach (PY137_STATUSES as $key => $label) {
         echo '<option value="' . esc_attr($key) . '" ' . selected($status, $key, false) . '>' . esc_html($label) . '</option>';
@@ -390,6 +493,9 @@ function py137_settings_page() {
         check_admin_referer('py137_save');
         $in = wp_unslash($_POST);
         $s['enabled'] = empty($in['enabled']) ? 0 : 1;
+        $s['sms_in'] = empty($in['sms_in']) ? 0 : 1;
+        $s['site_bale'] = empty($in['site_bale']) ? 0 : 1;
+        if (($s['sms_in'] && $s['sms_key'] === '') || !empty($in['new_sms_key'])) { $s['sms_key'] = bin2hex(random_bytes(20)); }
         $number = preg_replace('/[^0-9+]/', '', (string) ($in['sms_number'] ?? ''));
         $s['sms_number'] = preg_match('/^\+?[0-9]{3,15}$/', $number) ? $number : '';
         foreach (['bale_token', 'eitaa_token'] as $key) {
@@ -416,6 +522,13 @@ function py137_settings_page() {
       <tr><th>فعال</th><td><label><input type="checkbox" name="enabled" value="1" <?php checked($s['enabled'], 1); ?>> دریافت گزارش اینترنتی</label></td></tr>
       <tr><th>شماره دریافت پیامک</th><td><input dir="ltr" name="sms_number" value="<?php echo esc_attr($s['sms_number']); ?>">
         <p class="description">این شماره عمومی است و در برنامه به کاربر نشان داده می‌شود.</p></td></tr>
+      <tr><th>اعلان گزارش پیامکی</th><td><label><input type="checkbox" name="sms_in" value="1" <?php checked($s['sms_in'], 1); ?>> پیامک‌های رسیده به این خط را به گیرندگان بله و ایتا بفرست</label>
+        <?php if ($s['sms_in'] && $s['sms_key'] !== '') : ?>
+        <p><input dir="ltr" readonly style="width:100%" onclick="this.select()" value="<?php echo esc_attr(rest_url('payamyar-137/v1/sms') . '?key=' . $s['sms_key'] . '&to=$TO$&from=$FROM$&body=$TEXT$'); ?>"></p>
+        <p class="description">این آدرس محرمانه را در پنل ملی پیامک، «تنظیمات ← انتقال ترافیک»، برای همین خط ثبت کنید. فقط پیامک‌هایی که با «گزارش ۱۳۷» یا «۱۳۷» شروع شوند ثبت می‌شوند و شماره فرستنده در بله و ایتا نمی‌آید.</p>
+        <label><input type="checkbox" name="new_sms_key" value="1"> ساخت آدرس تازه (آدرس قبلی از کار می‌افتد)</label>
+        <?php endif; ?></td></tr>
+      <tr><th>ربات بله سایت</th><td><label><input type="checkbox" name="site_bale" value="1" <?php checked($s['site_bale'], 1); ?>> اگر توکن زیر خالی است، از ربات بله‌ای که در تنظیمات سایت ثبت شده استفاده کن</label></td></tr>
       <?php foreach (['bale_token' => 'توکن ربات بله', 'eitaa_token' => 'توکن ایتایار'] as $key => $label) : ?>
       <tr><th><?php echo esc_html($label); ?></th><td><input dir="ltr" type="password" autocomplete="new-password" name="<?php echo esc_attr($key); ?>"
         placeholder="<?php echo $s[$key] === '' ? 'تنظیم نشده' : 'ذخیره شده'; ?>">
