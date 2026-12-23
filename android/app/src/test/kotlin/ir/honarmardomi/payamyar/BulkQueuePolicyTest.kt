@@ -155,6 +155,36 @@ class BulkQueuePolicyTest {
         assertEquals(BulkQueuePolicy.Recovery.EXPIRE, plan(now + 3_000L, false, true))
     }
 
+    @Test fun quietHoursEndAtTheSameMomentAllNight() {
+        val start = 22 * 60
+        val end = 8 * 60
+        val tenPm = 1_000_000L * 60_000L // any whole minute
+        val morning = tenPm + 10 * 60 * 60_000L
+        assertEquals(morning, BulkQueuePolicy.quietEnd(tenPm, start, start, end))
+        assertEquals(morning, BulkQueuePolicy.quietEnd(tenPm + 180 * 60_000L + 42_000L, 60, start, end))
+        assertEquals(0L, BulkQueuePolicy.quietEnd(morning, end, start, end))
+        assertEquals(0L, BulkQueuePolicy.quietEnd(tenPm - 60_000L, start - 1, start, end))
+        // A window inside one day, and an empty one.
+        assertEquals(tenPm + 60 * 60_000L, BulkQueuePolicy.quietEnd(tenPm, 13 * 60, 13 * 60, 14 * 60))
+        assertEquals(0L, BulkQueuePolicy.quietEnd(tenPm, 600, 600, 600))
+    }
+
+    @Test fun aScheduledBroadcastIsNotPartOfTheRunningOne() {
+        val now = 1_000_000_000L
+        assertTrue(BulkQueuePolicy.belongsToRun(now - 3_600_000L, now))
+        assertTrue(BulkQueuePolicy.belongsToRun(now + 10_000L, now))
+        assertFalse(BulkQueuePolicy.belongsToRun(now + 3_600_000L, now))
+    }
+
+    @Test fun onlyAScheduledBroadcastExpiresAndNeverBecauseOfOneNight() {
+        val now = 1_000_000_000L
+        val night = 14 * 60 * 60_000L
+        assertFalse(BulkQueuePolicy.scheduleExpired(true, now - night, now))
+        assertTrue(BulkQueuePolicy.scheduleExpired(true, now - 25 * 60 * 60_000L, now))
+        // The old, slow queue of an earlier version must still be finished.
+        assertFalse(BulkQueuePolicy.scheduleExpired(false, now - 3 * 24 * 60 * 60_000L, now))
+    }
+
     @Test fun missingRadioCallbackSettlesAfterTwoMinutes() {
         assertFalse(BulkQueuePolicy.staleAttempt(1_000L, 60_000L))
         assertTrue(BulkQueuePolicy.staleAttempt(1_000L, 121_000L))

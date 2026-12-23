@@ -8,6 +8,7 @@ import '../app_store.dart';
 import '../group_sim_choice.dart';
 import '../security/vault.dart';
 import '../text_polish.dart';
+import '../send_plan.dart';
 import '../sms_bridge.dart';
 import '../sms_groups.dart';
 import '../recipient_suggestions.dart';
@@ -324,11 +325,78 @@ class _ComposeScreenState extends State<ComposeScreen> {
     }
   }
 
-  /// Same pace as BulkQueuePolicy.estimateMs on the Android side.
-  String _estimate(int count, String text) {
-    final parts = TextPolish.smsParts(store.settings?.withSignature(text) ?? text).parts;
-    final seconds = count * (parts * 2.5 > 4 ? parts * 2.5 : 4);
-    return 'حدود ${Jalali.digits((seconds / 60).ceil())} دقیقه';
+  /// Day and time of a planned broadcast, or null when the user backed out.
+  Future<DateTime?> _pickSendTime() async {
+    final now = DateTime.now();
+    final day = await showDatePicker(context: context, initialDate: now, firstDate: now,
+      lastDate: now.add(const Duration(days: 29)), helpText: 'روز ارسال گروهی',
+      cancelText: 'انصراف', confirmText: 'بعدی');
+    if (day == null || !mounted) return null;
+    final time = await showTimePicker(context: context,
+      initialTime: TimeOfDay.fromDateTime(now.add(const Duration(minutes: 15))),
+      helpText: 'ساعت شروع ارسال', cancelText: 'انصراف', confirmText: 'تأیید');
+    if (time == null || !mounted) return null;
+    final at = DateTime(day.year, day.month, day.day, time.hour, time.minute);
+    if (at.isBefore(DateTime.now().add(const Duration(minutes: 2)))) {
+      store.onNotice?.call('زمان ارسال باید دست‌کم ۲ دقیقه بعد باشد.');
+      return null;
+    }
+    return at;
+  }
+
+  Widget _planLine(IconData icon, String text, {bool strong = false}) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Icon(icon, size: 19, color: Theme.of(context).colorScheme.primary),
+      const SizedBox(width: 8),
+      Expanded(child: Text(text, style: TextStyle(height: 1.6, fontWeight: strong ? FontWeight.w800 : null))),
+    ]));
+
+  /// Confirms a broadcast after showing its size, cost and start. False when not confirmed;
+  /// otherwise the chosen time, null meaning "now".
+  Future<(bool, DateTime?)> _confirmBulk(List<String> targets, String text, int? sim) async {
+    DateTime? at;
+    while (mounted) {
+      final plan = SendPlan.of(text, targets.length, store.settings);
+      final quiet = SendPlan.quietUntil(at ?? DateTime.now(), store.settings);
+      final simName = store.sims.where((s) => s['id'] == sim).map((s) => s['label']).firstOrNull ?? 'انتخاب‌شده';
+      final undoNote = store.settings?.sendDelayEnabled == false
+          ? 'ارسال فوری است و امکان لغو بعد از ثبت محدود است.'
+          : 'مهلت لغو ${Jalali.digits(store.settings?.sendDelaySeconds ?? 5)} ثانیه است.';
+      final answer = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+        title: Text(at != null ? 'تأیید ارسال زمان‌بندی‌شده'
+            : groupMode ? 'تأیید ارسال به گروه' : 'تأیید ارسال جداگانه'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _planLine(Icons.sms_outlined, plan.partsText, strong: true),
+            _planLine(Icons.payments_outlined, plan.costText == null
+                ? 'برای دیدن هزینه، قیمت هر پیامک را در «تنظیمات ← پیامک و ارسال» وارد کنید.'
+                : 'هزینهٔ تقریبی: ${plan.costText} (با قیمتی که خودتان وارد کرده‌اید)', strong: plan.costText != null),
+            _planLine(Icons.timer_outlined, 'مدت ارسال: ${plan.durationText}؛ حداکثر ۲۴ بخش در دقیقه، حتی با صفحهٔ خاموش.'),
+            _planLine(Icons.sim_card_outlined, 'سیم‌کارت: $simName'),
+            if (at != null) _planLine(Icons.event_available_rounded,
+              'شروع: ${SendPlan.when(at)}. گوشی باید روشن و سیم‌کارت فعال باشد. تا آن زمان از صفحهٔ «پیام جدید» قابل لغو است.', strong: true),
+            if (quiet != null) _planLine(Icons.bedtime_outlined,
+              'ساعت سکوت ارسال روشن است؛ ارسال از ${SendPlan.when(quiet)} شروع می‌شود.', strong: true),
+            Text('هر نفر یک پیامک جداگانه می‌گیرد. پیامِ امتحان‌شده خودکار تکرار نمی‌شود و این روش تضمین عبور از '
+              'محدودیت اپراتور نیست.${at == null ? ' $undoNote' : ''}',
+              style: TextStyle(fontSize: 12, height: 1.7, color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
+            const SizedBox(height: 10),
+            const CarrierSmsLimits(compact: true),
+          ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('بازگشت')),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'plan'),
+            child: Text(at == null ? 'زمان‌بندی' : 'تغییر زمان')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'send'),
+            child: Text(at == null ? 'تأیید و ارسال' : 'تأیید زمان‌بندی')),
+        ],
+      ));
+      if (answer == 'send') return (true, at);
+      if (answer != 'plan' || !mounted) return (false, null);
+      at = await _pickSendTime() ?? at;
+    }
+    return (false, null);
   }
 
   /// Replaces the text and leaves a valid cursor at its end. Assigning `body.text` drops the
@@ -416,31 +484,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
       groupSim = await _groupSim();
       if (!mounted || groupSim == null) return;
     }
+    DateTime? scheduledAt;
     if (targets.length > 1) {
-      final undoNote = store.settings?.sendDelayEnabled == false
-          ? 'ارسال فوری است و امکان لغو بعد از ثبت محدود است.'
-          : 'مهلت لغو هر پیام ${Jalali.digits(store.settings?.sendDelaySeconds ?? 5)} ثانیه است.';
-      final confirmed = await showDialog<bool>(context: context, builder: (ctx) =>
-        AlertDialog(
-          title: Text(groupMode ? 'تأیید ارسال به گروه' : 'تأیید ارسال جداگانه'),
-          content: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text('متن پیام به ${targets.length} شماره، به‌صورت پیامک جداگانه ارسال می‌شود. '
-                'اپراتور ممکن است برای هر پیامک هزینه دریافت کند. '
-                'سیم‌کارت انتخابی: ${store.sims.where((sim) => sim['id'] == groupSim).map((sim) => sim['label']).firstOrNull ?? 'انتخاب‌شده'}. '
-                'پس از تأیید، همه با هم در صف ثبت و پشت سر هم ارسال می‌شوند (حداکثر ۲۴ بخش پیامک در دقیقه، تا اندروید ارسال را متوقف نکند)؛ حتی وقتی صفحه خاموش است. '
-                'زمان تقریبی: ${_estimate(targets.length, text)}. پیامِ امتحان‌شده خودکار تکرار نمی‌شود. '
-                'این روش تضمین عبور از محدودیت اپراتور نیست؛ $undoNote'),
-              const SizedBox(height: 12),
-              const CarrierSmsLimits(compact: true),
-            ]),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('بازگشت')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تأیید و ارسال')),
-          ],
-        ));
-      if (confirmed != true || !mounted) return;
+      final (confirmed, time) = await _confirmBulk(targets, text, groupSim);
+      if (!confirmed || !mounted) return;
+      scheduledAt = time;
     }
     // Never create a new group merely because the confirmation dialog opened.
     final savedGroup = groupMode ? await _saveGroup(targets) : null;
@@ -454,11 +502,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
       undoGroup.clear();
     });
     final failed = <String>[];
-    final at = DateTime.now();
+    final at = scheduledAt ?? DateTime.now();
     if (targets.length > 1 || groupMode) {
       final accepted = await store.sendBulk(targets, text, sim: groupSim, at: at,
-        stampTime: savedGroup != null);
-      undoGroup.addAll(accepted.values);
+        scheduledAt: scheduledAt);
+      if (scheduledAt == null) undoGroup.addAll(accepted.values);
       if (store.android) failed.addAll(targets.where((t) => !accepted.containsKey(t)));
       for (final number in accepted.keys) { acceptedAt[number] = at; }
       queuedCount = accepted.length;
@@ -470,9 +518,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
     // The group's original text is encrypted in Android Keystore; delivery
     // status is reconciled against SMS rows, never fabricated as 'sent'.
     _lastBatchId = null;
-    if (savedGroup != null && acceptedAt.isNotEmpty) {
+    if (acceptedAt.isNotEmpty) {
       try {
-        _lastBatchId = await store.smsGroups.recordBatch(savedGroup.id,
+        _lastBatchId = await store.smsGroups.recordBatch(savedGroup?.id ?? SmsGroupStore.adhocId,
           store.settings?.withSignature(text) ?? text, acceptedAt, exactTime: true);
       } catch (_) {
         store.onNotice?.call('ثبت سابقه ارسال گروه در حافظه امن ممکن نشد؛ پیام‌های صف‌شده حذف نشده‌اند.');
@@ -502,6 +550,8 @@ class _ComposeScreenState extends State<ComposeScreen> {
     if (!mounted) return;
     if (failed.isNotEmpty && queuedCount > 0) {
       store.onNotice?.call('${failed.length} شماره در صف قرار نگرفت؛ متن برای ارسال مجدد محفوظ است.');
+    } else if (scheduledAt != null && queuedCount > 0) {
+      store.onNotice?.call('ارسال به ${Jalali.digits(queuedCount)} نفر برای ${SendPlan.when(scheduledAt)} زمان‌بندی شد.');
     }
   }
 
@@ -900,6 +950,13 @@ class _ComposeScreenState extends State<ComposeScreen> {
             Expanded(child: SmsCounter(text: body.text)),
             Text('${Jalali.digits(body.text.length)}/۲۰۰۰', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
           ]),
+          if (count > 1 && body.text.trim().isNotEmpty) Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Builder(builder: (_) {
+              final plan = SendPlan.of(body.text.trim(), count, store.settings);
+              return Text([plan.partsText, if (plan.costText != null) plan.costText!, plan.durationText].join(' • '),
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: scheme.primary));
+            })),
           const SizedBox(height: 12),
           Card(
             margin: EdgeInsets.zero,

@@ -10,12 +10,15 @@ import '../app_store.dart';
 import '../brand_mark.dart';
 import '../chat_theme.dart';
 import '../jalali.dart';
+import '../send_plan.dart';
 import '../sms_bridge.dart';
 import '../templates.dart';
 import 'compose_screen.dart';
 import 'compose_tools.dart';
 import 'home_screen.dart';
+import 'battery_guide_screen.dart';
 import 'birthdays_screen.dart';
+import 'error_report_screen.dart';
 import 'sms_backup_section.dart';
 import 'notification_style_screen.dart';
 import 'support_pages.dart';
@@ -158,13 +161,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onTap: () => _open(AppearanceSettingsPage(settings: settings))),
               SettingsTile(icon: Icons.notifications_none_rounded, color: const Color(0xFFC0583B),
                 title: 'اعلان‌ها و صدا', subtitle: settings.quietHours ? 'ساعت سکوت فعال است' : 'اعلان پیام، صدا و ساعت سکوت',
-                onTap: () => _open(NotificationSettingsPage(settings: settings))),
+                onTap: () => _open(NotificationSettingsPage(store: store, settings: settings))),
               SettingsTile(icon: Icons.shield_outlined, color: const Color(0xFF305F91),
                 title: 'حریم خصوصی و امنیت', subtitle: 'مخفی‌سازی متن، مسدودها و دسترسی‌ها',
                 onTap: () => _open(PrivacySettingsPage(store: store, settings: settings))),
               SettingsTile(icon: Icons.lock_outline_rounded, color: const Color(0xFF3F3A88),
                 title: 'قفل برنامه', subtitle: AppLock.instance.enabled ? 'فعال • رمز هنگام ورود' : 'رمز ورود و جلوگیری از عکس صفحه',
                 onTap: () => _open(AppLockSettingsPage(lock: AppLock.instance, onNotice: store.onNotice))),
+            ]),
+            const SizedBox(height: 12),
+            SettingsGroup(children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.elderly_rounded, color: Color(0xFF47765F)),
+                title: const Text('حالت ساده', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('متن درشت و فقط چند دکمهٔ اصلی؛ مناسب سالمندان'),
+                value: settings.simpleMode, onChanged: (v) => settings.update(simpleMode: v)),
+              SettingsTile(icon: Icons.battery_charging_full_rounded, color: const Color(0xFF47765F),
+                title: 'راهنمای باتری این گوشی', subtitle: 'تا پیامک دیر نرسد و ارسال گروهی متوقف نشود',
+                onTap: () => _open(BatteryGuideScreen(store: store))),
             ]),
             if (!admin) ...[
               const SizedBox(height: 12),
@@ -206,6 +220,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             SettingsGroup(children: [
               SettingsTile(icon: Icons.help_outline_rounded, color: scheme.primary,
                 title: 'سوالات متداول', onTap: () => _open(const FaqPage())),
+              SettingsTile(icon: Icons.troubleshoot_rounded, color: scheme.primary,
+                title: 'ارسال گزارش خطا', subtitle: 'مدل گوشی، نسخه و خطای فنی؛ بدون متن پیام و شماره',
+                onTap: () => _open(ErrorReportScreen(store: store))),
               SettingsTile(icon: Icons.bug_report_outlined, color: scheme.primary,
                 title: 'گزارش خرابی', onTap: () => _open(BugReportPage(store: store, settings: settings))),
               SettingsTile(icon: Icons.support_agent_rounded, color: const Color(0xFF087F81),
@@ -495,6 +512,34 @@ class SendingSettingsPage extends StatelessWidget {
               ]),
             ),
         ]),
+        SettingsGroup(title: 'ارسال گروهی', children: [
+          SwitchListTile(
+            secondary: Icon(Icons.bedtime_outlined, color: scheme.primary),
+            title: const Text('ساعت سکوت ارسال'),
+            subtitle: Text('از ${SendPlan.clock(settings.sendQuietStart)} تا ${SendPlan.clock(settings.sendQuietEnd)} '
+              'پیام گروهی فرستاده نمی‌شود و صبح خودکار ادامه می‌یابد.'),
+            value: settings.sendQuiet,
+            onChanged: (v) => _quiet(on: v)),
+          if (settings.sendQuiet) ...[
+            ListTile(leading: const Icon(Icons.nights_stay_outlined), title: const Text('شروع سکوت'),
+              trailing: Text(SendPlan.clock(settings.sendQuietStart)),
+              onTap: () async {
+                final m = await _pickMinutes(context, settings.sendQuietStart);
+                if (m != null) await _quiet(start: m);
+              }),
+            ListTile(leading: const Icon(Icons.wb_sunny_outlined), title: const Text('پایان سکوت'),
+              trailing: Text(SendPlan.clock(settings.sendQuietEnd)),
+              onTap: () async {
+                final m = await _pickMinutes(context, settings.sendQuietEnd);
+                if (m != null) await _quiet(end: m);
+              }),
+          ],
+          ListTile(leading: Icon(Icons.payments_outlined, color: scheme.primary),
+            title: const Text('قیمت هر پیامک (تومان)'),
+            subtitle: Text(settings.smsPrice <= 0 ? 'وارد نشده؛ تعرفهٔ فارسی را از اپراتور خود بپرسید'
+              : '${Jalali.digits(_priceText(settings.smsPrice))} تومان برای هر بخش؛ هزینه پیش از ارسال نشان داده می‌شود'),
+            onTap: () => _askPrice(context)),
+        ]),
         SettingsGroup(title: 'تأیید ارسال', children: [
           for (final f in SentFeedback.values)
             ListTile(
@@ -551,6 +596,43 @@ class SendingSettingsPage extends StatelessWidget {
       ];
     },
   );
+
+  /// Saves the window, then lets a queue that is already waiting follow it at once.
+  Future<void> _quiet({bool? on, int? start, int? end}) async {
+    await settings.update(sendQuiet: on, sendQuietStart: start, sendQuietEnd: end);
+    try { await SmsBridge.recheckBulk(); } catch (_) { /* Checked again before the next message. */ }
+  }
+
+  static Future<int?> _pickMinutes(BuildContext context, int minutes) async {
+    final t = await showTimePicker(context: context, cancelText: 'انصراف', confirmText: 'تأیید',
+      initialTime: TimeOfDay(hour: minutes ~/ 60, minute: minutes % 60));
+    return t == null ? null : t.hour * 60 + t.minute;
+  }
+
+  static String _priceText(double price) =>
+      price == price.roundToDouble() ? price.round().toString() : price.toString();
+
+  Future<void> _askPrice(BuildContext context) async {
+    final c = TextEditingController(text: settings.smsPrice <= 0 ? '' : _priceText(settings.smsPrice));
+    final raw = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('قیمت هر بخش پیامک'),
+      content: TextField(controller: c, autofocus: true,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: const InputDecoration(suffixText: 'تومان', helperMaxLines: 3,
+          helperText: 'پیامک فارسی با پیامک انگلیسی فرق قیمت دارد. خالی = بدون برآورد هزینه')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('انصراف')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, c.text),
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 44)), child: const Text('ذخیره')),
+      ]));
+    if (raw == null) return;
+    final price = SendPlan.parsePrice(raw);
+    if (price == null) {
+      store.onNotice?.call('قیمت را فقط با عدد وارد کنید.');
+    } else {
+      await settings.update(smsPrice: price);
+    }
+  }
 
   static Future<String?> _askSignature(BuildContext context, String current) {
     final c = TextEditingController(text: current);
@@ -687,8 +769,9 @@ class AppearanceSettingsPage extends StatelessWidget {
 // ───────────── notifications ─────────────
 
 class NotificationSettingsPage extends StatelessWidget {
+  final AppStore store;
   final AppSettings settings;
-  const NotificationSettingsPage({super.key, required this.settings});
+  const NotificationSettingsPage({super.key, required this.store, required this.settings});
 
   String _fmt(int minutes) => Jalali.digits('${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}');
 
@@ -743,26 +826,13 @@ class NotificationSettingsPage extends StatelessWidget {
           ListTile(leading: Icon(Icons.settings_applications_outlined, color: scheme.primary),
             title: const Text('تنظیمات اعلان اندروید'), trailing: const Icon(Icons.chevron_left_rounded),
             onTap: SmsBridge.openNotificationSettings),
-           ListTile(
-             leading: Icon(Icons.phone_android_outlined, color: scheme.primary),
-             title: const Text('راهنمای اعلان در هانر و سایر گوشی‌ها'),
-             subtitle: const Text('اجازه اعلان، اجرای پس‌زمینه و مدیریت باتری'),
-             onTap: () => showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-               title: const Text('راهنمای اعلان در گوشی هانر'),
-               content: const SingleChildScrollView(child: Text(
-                 'اگر در HONOR/MagicOS دریافت اعلان با تأخیر انجام می‌شود:\\n'
-                 '۱. اجازه اعلان‌های پیام‌یار را فعال کنید.\\n'
-                 '۲. در Optimizer › App launch، در صورت نیاز مدیریت خودکار را خاموش کنید و Auto-launch، Secondary launch و Run in background را فعال کنید.\\n'
-                 '۳. تنظیمات بهینه‌سازی باتری و پیام‌رسان پیش‌فرض را بررسی کنید.\\n'
-                 'محدودیت سازنده گوشی را نمی‌توان بدون اجازه کاربر دور زد.',
-                 style: TextStyle(height: 1.8))),
-               actions: [
-                 TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('بستن')),
-                 FilledButton(onPressed: () { Navigator.pop(ctx); SmsBridge.openNotificationSettings(); },
-                   child: const Text('تنظیمات اعلان')),
-               ],
-             )),
-           ),
+          ListTile(
+            leading: Icon(Icons.phone_android_outlined, color: scheme.primary),
+            title: const Text('راهنمای باتری و پس‌زمینهٔ این گوشی'),
+            subtitle: const Text('شیائومی، هواوی، آنر، سامسونگ و دیگر گوشی‌ها'),
+            trailing: const Icon(Icons.chevron_left_rounded),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => BatteryGuideScreen(store: store)))),
         ]),
       ];
     },

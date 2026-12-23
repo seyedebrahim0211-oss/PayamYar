@@ -30,7 +30,7 @@ object SentSound {
         try { prefs(c).getInt("flutter.sentFeedback", 0) } catch (_: Exception) { 0 }
     }
 
-    private fun intPref(c: Context, key: String, def: Int): Int = try {
+    internal fun intPref(c: Context, key: String, def: Int): Int = try {
         prefs(c).getLong("flutter.$key", def.toLong()).toInt()
     } catch (_: ClassCastException) {
         try { prefs(c).getInt("flutter.$key", def) } catch (_: Exception) { def }

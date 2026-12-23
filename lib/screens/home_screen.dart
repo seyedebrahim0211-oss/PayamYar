@@ -21,8 +21,9 @@ import 'groups_screen.dart';
 import 'failed_messages_screen.dart';
 import 'settings_screen.dart';
 import 'widgets.dart';
-import 'dialect_card.dart';
-import 'message_collection.dart';
+import 'battery_guide_screen.dart';
+import 'simple_home.dart';
+import 'tools_screen.dart';
 import 'whats_new_card.dart';
 import 'city_report_screen.dart';
 
@@ -121,6 +122,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.settings.simpleMode) return SimpleHome(store: widget.store, settings: widget.settings);
     final unread = widget.store.unreadConversations;
     return Scaffold(
       extendBody: true, // Let content show through the frosted navigation surface.
@@ -284,7 +286,10 @@ class ConversationsPage extends StatefulWidget {
   final AppStore store;
   final AppSettings settings;
   final bool archive;
-  const ConversationsPage({super.key, required this.store, required this.settings, this.archive = false});
+  /// Opened from the simple mode: only the search field and the list.
+  final bool simple;
+  const ConversationsPage({super.key, required this.store, required this.settings, this.archive = false,
+    this.simple = false});
   @override
   State<ConversationsPage> createState() => _ConversationsPageState();
 }
@@ -421,6 +426,19 @@ class _ConversationsPageState extends State<ConversationsPage> {
     }).toList();
   }
 
+  Future<void> _chooseCategory() async {
+    final chosen = await showModalBottomSheet<int>(context: context, showDragHandle: true,
+      builder: (ctx) => SafeArea(child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.apps_rounded), title: const Text('همهٔ دسته‌ها'),
+          selected: category == null, onTap: () => Navigator.pop(ctx, -1)),
+        for (final c in MessageCategory.values)
+          ListTile(leading: Icon(_categoryIcon(c), color: _readableTint(_categoryTint(c), Theme.of(ctx).brightness)),
+            title: Text(categoryName(c)), selected: category == c, onTap: () => Navigator.pop(ctx, c.index)),
+      ]))));
+    if (chosen == null || !mounted) return;
+    setState(() => category = chosen < 0 ? null : MessageCategory.values[chosen]);
+  }
+
   Future<void> _createFolder() async {
     final controller = TextEditingController();
     final name = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
@@ -534,8 +552,8 @@ class _ConversationsPageState extends State<ConversationsPage> {
             centerTitle: true,
             titleSpacing: 8,
             toolbarHeight: 64,
-            title: widget.archive
-                ? const Text('بایگانی', textAlign: TextAlign.center)
+            title: widget.archive || widget.simple
+                ? Text(widget.simple ? 'پیام‌ها' : 'بایگانی', textAlign: TextAlign.center)
                 : Semantics(
                     header: true,
                     child: Align(
@@ -559,72 +577,16 @@ class _ConversationsPageState extends State<ConversationsPage> {
                     ),
                   ),
             actions: [
-              if (!widget.archive)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 4),
-                  child: Tooltip(
-                    message: 'واژه‌نامه و گویش بشرویه',
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(15),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(builder: (_) => const DialectCard())),
-                        child: Ink(
-                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(colors: [
-                              scheme.primaryContainer,
-                              scheme.tertiaryContainer.withValues(alpha: .7),
-                            ]),
-                            borderRadius: BorderRadius.circular(15),
-                            border: Border.all(color: scheme.primary.withValues(alpha: .18)),
-                          ),
-                          child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            Icon(Icons.auto_stories_rounded, size: 19, color: scheme.primary),
-                            const SizedBox(width: 4),
-                            Text('گویش', style: TextStyle(fontSize: 11,
-                              fontWeight: FontWeight.w800, color: scheme.onPrimaryContainer)),
-                          ]),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              if (!widget.archive)
-                PopupMenuButton<String>(
-                  onSelected: (v) {
-                    for (final kind in CollectionKind.values) {
-                      if (v == kind.name) {
-                        Navigator.of(context).push(MaterialPageRoute<void>(
-                          builder: (_) => MessageCollection(store: store, kind: kind)));
-                        return;
-                      }
-                    }
-                    if (v == 'archive') {
-                      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
-                        ConversationsPage(store: store, settings: widget.settings, archive: true)));
-                    } else if (v == 'failed') {
-                      Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => FailedMessagesScreen(store: store)));
-                    } else if (v == 'read') {
-                      store.markAllRead();
-                    } else if (v == 'blocked') {
-                      SmsBridge.manageBlocked();
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    for (final kind in CollectionKind.values.where((kind) => kind != CollectionKind.codes))
-                      PopupMenuItem(value: kind.name, child: Text(kind.title)),
-                    const PopupMenuItem(value: 'archive', child: Text('بایگانی')),
-                    const PopupMenuItem(value: 'failed', child: Text('پیام‌های ارسال‌نشده')),
-                    const PopupMenuItem(value: 'read', child: Text('خواندن همه')),
-                    if (SmsBridge.supported) const PopupMenuItem(value: 'blocked', child: Text('شماره‌های مسدود')),
-                  ]),
+              if (!widget.archive && !widget.simple)
+                Padding(padding: const EdgeInsetsDirectional.only(end: 6), child: TextButton.icon(
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => ToolsScreen(store: store, settings: widget.settings, onNewFolder: _createFolder))),
+                  icon: const Icon(Icons.widgets_outlined, size: 20),
+                  label: const Text('ابزارها', style: TextStyle(fontWeight: FontWeight.w800)))),
             ],
           ),
           body: Column(children: [
-            if (!widget.archive) CityReportCard(store: store),
+            if (!widget.archive && !widget.simple) CityReportCard(store: store),
             Expanded(child: GestureDetector(
             behavior: HitTestBehavior.translucent,
             // Register the horizontal recogniser only when the user opted in; an always-on
@@ -683,7 +645,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
                       }),
                   ]),
                 )),
-              if (!widget.archive && query.isEmpty) const SliverToBoxAdapter(child: WhatsNewCard()),
+              if (!widget.archive && !widget.simple && query.isEmpty) const SliverToBoxAdapter(child: WhatsNewCard()),
 
               if (store.update != null && !store.updateDismissed && !widget.archive)
                 SliverToBoxAdapter(child: UpdateBanner(store: store)),
@@ -705,7 +667,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
                 const SliverToBoxAdapter(child: Padding(
                   padding: EdgeInsets.all(40),
                   child: Center(child: CircularProgressIndicator()))),
-              if (!widget.archive && query.trim().isEmpty)
+              if (!widget.archive && !widget.simple && query.trim().isEmpty)
                 // Scales with text size and leaves room for 48dp chip tap targets.
                 SliverToBoxAdapter(child: SizedBox(height: MediaQuery.textScalerOf(context).scale(44) + 16, child: ListView(
                   scrollDirection: Axis.horizontal,
@@ -715,25 +677,21 @@ class _ConversationsPageState extends State<ConversationsPage> {
                       setState(() { unreadOnly = false; category = null; folder = null; }), icon: Icons.apps_rounded),
                     _chip('خوانده‌نشده', unreadOnly, () => setState(() { unreadOnly = !unreadOnly; }),
                       icon: Icons.mark_email_unread_outlined),
-                    _chip(store.failedMessagesCount == 0 ? 'ارسال‌نشده‌ها' :
-                      'ارسال‌نشده‌ها (${Jalali.digits(store.failedMessagesCount)})',
-                      false,
-                      () => Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => FailedMessagesScreen(store: store))),
-                      tint: scheme.error, icon: Icons.outbox_rounded),
+                    if (store.failedMessagesCount > 0)
+                      _chip('ارسال‌نشده‌ها (${Jalali.digits(store.failedMessagesCount)})', false,
+                        () => Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => FailedMessagesScreen(store: store))),
+                        tint: scheme.error, icon: Icons.outbox_rounded),
                     _chip('پیام‌های گروهی', false, () {
                       FocusManager.instance.primaryFocus?.unfocus();
                       Navigator.of(context).push(MaterialPageRoute<void>(
                         builder: (_) => GroupsScreen(store: store)));
                     }, icon: Icons.groups_2_outlined),
-                    _chip('کدهای تأیید', false, () => Navigator.push(context, MaterialPageRoute<void>(
-                      builder: (_) => MessageCollection(store: store, kind: CollectionKind.codes))), icon: Icons.password),
-                    for (final c in MessageCategory.values)
-                      _chip(categoryName(c), category == c, () => setState(() => category = category == c ? null : c),
-                        tint: _readableTint(_categoryTint(c), scheme.brightness), icon: _categoryIcon(c)),
+                    _chip(category == null ? 'دسته‌ها' : categoryName(category!), category != null, _chooseCategory,
+                      tint: category == null ? null : _readableTint(_categoryTint(category!), scheme.brightness),
+                      icon: category == null ? Icons.category_outlined : _categoryIcon(category!)),
                     for (final title in store.folders.titles)
                       _chip('📁 $title', folder == title, () => setState(() => folder = folder == title ? null : title)),
-                    _chip('＋ پوشه', false, _createFolder),
                   ]))),
               if (store.error != null)
                 SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.all(16),
@@ -1151,6 +1109,12 @@ Future<void> showSpecialAccessSheet(BuildContext context, AppStore store) {
               'تا اندروید دریافت پیام در پس‌زمینه را متوقف نکند', SmsBridge.requestBatteryExemption),
             row(a.exactAlarm, Icons.alarm_on_rounded, 'زمان‌بندی دقیق',
               'برای ارسال سر وقت و مهلت لغو ۵ ثانیه‌ای', SmsBridge.requestExactAlarm),
+            ListTile(leading: Icon(Icons.phone_android_rounded, color: Theme.of(ctx).colorScheme.primary),
+              title: const Text('راهنمای باتری همین گوشی', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('شیائومی، هواوی و سامسونگ یک تنظیم جداگانه هم دارند'),
+              trailing: const Icon(Icons.chevron_left_rounded),
+              onTap: () => Navigator.of(ctx).push(MaterialPageRoute<void>(
+                builder: (_) => BatteryGuideScreen(store: store)))),
             const SizedBox(height: 6),
             Text('پس از بازگشت از تنظیمات گوشی، وضعیت خودکار به‌روز می‌شود.',
               style: Theme.of(ctx).textTheme.bodySmall),

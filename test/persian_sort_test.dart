@@ -19,6 +19,10 @@ void main() {
   });
 
   testWidgets('the picker lists favourites first, then the alphabet', (tester) async {
+    // A phone-sized screen: at the default 600 px the last row lies under the confirm button.
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 900);
+    addTearDown(tester.view.reset);
     Set<String>? picked;
     await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) => TextButton(
       onPressed: () async => picked = await showContactPicker(context, selected: {}, contacts: const [

@@ -24,6 +24,36 @@ void main() {
     expect([result.total, result.sent, result.failed, result.unknown], [4, 1, 1, 2]);
   });
 
+  test('the Excel rows say who got it, who did not and why', () {
+    final numbers = [for (var i = 1; i <= 6; i++) '0912000000$i'];
+    final batch = SmsGroupBatch('b', SmsGroupStore.adhocId, {
+      for (final number in numbers) number: at.millisecondsSinceEpoch,
+    }, at, exactTime: true);
+    final summary = GroupSendSummary.build(const [], [batch], [
+      sms(1, numbers[0], 2, delivery: 0), sms(2, numbers[1], 2), sms(3, numbers[2], 5),
+      sms(4, numbers[3], 2, delivery: 64), sms(5, numbers[4], 4, delivery: -1),
+    ]).single;
+    expect(summary.adhoc, isTrue);
+    final results = summary.results(now: at, reasons: {3: 'سیم‌کارت در دسترس نیست'});
+    expect([for (final r in results) r.outcome], [SendOutcome.delivered, SendOutcome.sent, SendOutcome.failed,
+      SendOutcome.undelivered, SendOutcome.unanswered, SendOutcome.missing]);
+    final rows = sendResultRows(results, nameOf: (n) => n == numbers[2] ? 'علی' : n, when: (_) => 'زمان');
+    expect(rows.length, 7);
+    expect(rows[3], ['3', 'علی', numbers[2], 'ارسال نشد', 'سیم‌کارت در دسترس نیست', 'زمان']);
+    expect(rows[1][1], '');
+    expect(rows.every((r) => r.length == rows.first.length), isTrue);
+  });
+
+  test('a planned broadcast is not reported as lost', () {
+    final later = at.add(const Duration(days: 1));
+    final batch = SmsGroupBatch('b', SmsGroupStore.adhocId, {'09120000001': later.millisecondsSinceEpoch,
+      '09120000002': later.millisecondsSinceEpoch}, at, exactTime: true);
+    final summary = GroupSendSummary.build(const [], [batch], const []).single;
+    expect(summary.date, later);
+    expect({for (final r in summary.results(now: at, queued: {'09120000001', '09120000002'})) r.outcome},
+      {SendOutcome.planned});
+  });
+
   test('failed and waiting sends are not counted as activity', () {
     final month = buildReportAt([
       sms(1, '09120000001', 2),

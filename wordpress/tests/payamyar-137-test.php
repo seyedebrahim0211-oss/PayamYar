@@ -99,6 +99,7 @@ function wp_remote_post($url, $args) {
     global $sent, $photo_ok;
     $photo = substr($url, -10) === '/sendPhoto';
     $sent[] = $photo ? 'photo' : 'text';
+    if (substr($url, -8) === '/getFile') { return json_encode(['ok' => true, 'result' => ['file_path' => 'photos/' . $args['body']['file_id'] . '.jpg']]); }
     return json_encode(['ok' => !$photo || $photo_ok]);
 }
 $options['py137_settings'] = ['bale_token' => 'mine', 'recipients' => 'bale:42'];
@@ -112,6 +113,80 @@ $forward(9, 2);
 check($sent === ['text', 'photo', 'photo'] && $meta[9]['_py137_failed'] === [], 'only the photo is sent again');
 $forward(9, 3);
 check(count($sent) === 3, 'nothing is sent twice');
+
+// Referral by kind.
+$raw = "bale:21 | روشنایی\nbale:22 | زباله، فضای سبز\neitaa:boss";
+$to = function ($kind) use ($raw) { return array_column(py137_recipients_for($raw, $kind), 1); };
+check($to('روشنایی') === ['21', 'boss'], 'lighting goes to its own official and to the manager');
+check($to('زباله و نظافت') === ['22', 'boss'] && $to('فضای سبز') === ['22', 'boss'], 'one official may have two kinds');
+check($to('سایر') === ['boss'], 'a line without kinds gets everything');
+check(count(py137_recipients_for("bale:11 | روشنایی\nbale:12 | زباله", 'سایر')) === 2, 'a kind without an official reaches everyone');
+check(count(py137_recipients_for('bale:11 | چیز ناشناس', 'سایر')) === 1 && py137_line_kinds('bale:11 | چیز ناشناس') === [], 'an unknown kind never silences a recipient');
+check(py137_line_kinds('bale:1 | آسفالت') === ['آسفالت و چالهٔ معبر'], 'a short kind name is enough');
+check(count(py137_recipients_for("bale:11 | روشنایی\nbale:11", 'سایر')) === 1, 'the same person twice is not lost');
+
+// Status buttons and the after-repair photo from Bale.
+function get_post_type($id) { return in_array($id, [9, 10], true) ? PY137_TYPE : 'post'; }
+function delete_post_meta($id, $key) { global $meta; unset($meta[$id][$key]); }
+function update_option($n, $v, $a = null) { global $options; $options[$n] = $v; }
+function wp_delete_file($p) { unlink($p); }
+function wp_remote_get($url, $args) { global $fetched, $jpeg; $fetched[] = $url; return $jpeg; }
+$fetched = [];
+$bot = ['bale_token' => 'mine', 'bale_hook' => str_repeat('a', 40), 'recipients' => "bale:42 | روشنایی\nbale:43 | زباله", 'eitaa_token' => '', 'site_bale' => 0];
+check(py137_buttons('eitaa', 9, $bot) === [] && py137_buttons('bale', 9, ['bale_hook' => ''] + $bot) === [], 'buttons only where taps come back');
+$keys = json_decode(py137_buttons('bale', 9, $bot)['reply_markup'], true)['inline_keyboard'][0];
+check(array_column($keys, 'callback_data') === ['py137:review:9', 'py137:done:9'], 'each button names its report');
+$meta[9] += ['_py137_category' => 'روشنایی'];
+$meta[9]['_py137_status'] = 'new';
+$tap = function ($chat, $data) { return ['callback_query' => ['id' => 'x', 'from' => ['id' => $chat], 'message' => ['chat' => ['id' => $chat]], 'data' => $data]]; };
+py137_bale_update($tap(99, 'py137:done:9'), $bot);
+check($meta[9]['_py137_status'] === 'new', 'a stranger cannot change a report');
+py137_bale_update($tap(43, 'py137:done:9'), $bot);
+check($meta[9]['_py137_status'] === 'new', 'an official of another kind cannot change it');
+py137_bale_update($tap(42, 'py137:review:9'), $bot);
+check($meta[9]['_py137_status'] === 'review' && !isset($meta[9]['_py137_closed_at']), 'an official starts the review');
+py137_bale_update($tap(42, 'py137:done:9'), $bot);
+check($meta[9]['_py137_status'] === 'done' && $meta[9]['_py137_closed_at'] > 0, 'an official closes the report');
+$count = count($sent);
+py137_bale_update($tap(42, 'py137:done:9'), $bot);
+check(count($sent) === $count + 1, 'a second tap is only answered');
+py137_bale_update($tap(42, 'py137:rejected:9'), $bot);
+py137_bale_update($tap(42, 'py137:done:77'), $bot);
+check($meta[9]['_py137_status'] === 'done' && !isset($meta[77]), 'made-up button data is ignored');
+
+$photo = function ($chat, $extra) { return ['message' => ['chat' => ['id' => $chat, 'first_name' => 'مسئول'],
+    'photo' => [['file_id' => 'small', 'file_unique_id' => 's', 'width' => 90, 'height' => 60],
+        ['file_id' => 'big', 'file_unique_id' => 'b', 'width' => 1200, 'height' => 900],
+        ['file_id' => 'huge', 'file_unique_id' => 'h', 'width' => 4000, 'height' => 3000]]] + $extra]; };
+$meta[9]['_py137_status'] = 'review';
+$reply = ['reply_to_message' => ['text' => "گزارش ۱۳۷ شهرداری بشرویه\nکد: 137-9\nشرح: مثل 137-10"]];
+py137_bale_update($photo(99, $reply), $bot);
+check(!isset($meta[9]['_py137_after']), 'a stranger cannot attach a photo');
+py137_bale_update($photo(42, $reply), $bot);
+check(preg_match('/^[a-f0-9]{48}\.jpg$/', $meta[9]['_py137_after']) === 1 && $meta[9]['_py137_status'] === 'done', 'the after-repair photo closes the report');
+check($fetched === ['https://tapi.bale.ai/file/botmine/photos/big.jpg'], 'the largest acceptable photo is fetched');
+check(strpos(file_get_contents(py137_photo_path(9, '_py137_after')), 'evil') === false, 'the received bytes are never kept');
+$first = py137_photo_path(9, '_py137_after');
+py137_bale_update($photo(42, $reply), $bot);
+check(count($fetched) === 1 && is_file($first), 'a repeated update is not stored twice');
+check(array_column($options['py137_bale_chats'], 0) === ['42', '99'], 'people who wrote to the bot are listed for the admin');
+
+// Dashboard arithmetic.
+$row = function ($id, $status, $hours, $place, $dup = 0, $kind = 'روشنایی') {
+    return ['id' => $id, 'category' => $kind, 'status' => $status, 'created' => 1000, 'closed' => $hours ? 1000 + 3600 * $hours : 0,
+        'place' => $place, 'lat' => 33.86, 'lng' => 57.42, 'dup' => $dup]; };
+$stats = py137_stats([$row(1, 'done', 2, 'خیابان امام، کوچه ۲'), $row(2, 'done', 4, 'خيابان امام'), $row(3, 'done', 0, 'بلوار معلم'),
+    $row(4, 'new', 0, ''), $row(5, 'new', 0, 'خیابان امام', 4), $row(6, 'rejected', 1, 'بلوار معلم', 0, 'سایر')]);
+check([$stats['total'], $stats['open'], $stats['done'], $stats['dup'], $stats['timed']] === [6, 1, 3, 1, 2], 'reports are counted once');
+check((int) $stats['average'] === 3 * 3600 && (int) $stats['median'] === 3 * 3600, 'only known repair times enter the average');
+check($stats['areas']['خیابان امام'] === 3 && array_key_first($stats['areas']) === 'خیابان امام', 'spelling and alley do not split a street');
+$far = $row(8, 'new', 0, ''); $far['lat'] = 35.7; $far['lng'] = 51.4;
+$other = $row(7, 'new', 0, ''); $other['lat'] = 33.87;
+$map = py137_map([$row(1, 'new', 0, ''), $other, $row(2, 'new', 0, ''), $far], 960, 460);
+check($map['far'] === 1 && count($map['points']) === 3, 'a wrong position does not zoom the town away');
+foreach ($map['points'] as $p) { check($p['x'] >= 20 && $p['x'] <= 940 && $p['y'] >= 20 && $p['y'] <= 440, 'a point is inside the map'); }
+check(abs(py137_pixel(0, 0, 1)[0] - 256) < .01 && abs(py137_pixel(0, 0, 1)[1] - 256) < .01, 'the projection is centred');
+check(py137_map([], 960, 460) === null, 'no positions, no map');
 
 // The app and the plugin must offer the same report kinds, or every report is refused.
 preg_match('/categories = <String>\[(.*?)\];/s', file_get_contents(__DIR__ . '/../../lib/city_report.dart'), $m);

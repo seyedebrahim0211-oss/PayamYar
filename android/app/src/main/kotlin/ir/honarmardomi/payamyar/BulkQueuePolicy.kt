@@ -96,6 +96,26 @@ internal object BulkQueuePolicy {
     fun staleAttempt(attemptedAt: Long, now: Long): Boolean =
         attemptedAt > now || now - attemptedAt >= STALE_ATTEMPT_MS
 
+    /** Recipients due later than this belong to a scheduled broadcast, not to the running one. */
+    const val RUN_GAP_MS = 90_000L
+    fun belongsToRun(due: Long, now: Long): Boolean = due <= now + RUN_GAP_MS
+
+    /**
+     * End of the user's no-sending window as a time, or 0 outside it. Rounded to the minute, so
+     * every check inside one night gives the same value. Equal start and end mean "never quiet".
+     */
+    fun quietEnd(now: Long, minuteOfDay: Int, start: Int, end: Int): Long {
+        val quiet = if (start <= end) minuteOfDay in start until end else minuteOfDay >= start || minuteOfDay < end
+        if (!quiet) return 0L
+        val left = (end - minuteOfDay + 1440) % 1440
+        return (now / 60_000L + left) * 60_000L
+    }
+
+    /** A scheduled broadcast found a day late (phone was off) is handed back, not sent silently. */
+    const val SCHEDULE_LATE_LIMIT_MS = 24 * 60 * 60_000L
+    fun scheduleExpired(scheduled: Boolean, due: Long, now: Long): Boolean =
+        scheduled && now - due > SCHEDULE_LATE_LIMIT_MS
+
     enum class Recovery { ARM, SEND, EXPIRE }
     const val LATE_SEND_LIMIT_MS = 60 * 60_000L
 

@@ -11,11 +11,12 @@ import '../jalali.dart';
 import '../message_logic.dart';
 import '../message_search.dart';
 import '../report_logic.dart';
+import '../send_plan.dart';
 import '../sms_bridge.dart';
 import 'birthdays_screen.dart';
 import 'failed_messages_screen.dart';
 import 'finance_tools.dart';
-import 'group_conversation_screen.dart';
+import 'send_result_screen.dart';
 import 'widgets.dart';
 
 const _green = Color(0xFF2E9E6A);
@@ -327,11 +328,11 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                 _Section(
                   title: 'ارسال‌های گروهی',
                   icon: Icons.groups_rounded,
-                  subtitle: 'نتیجهٔ واقعی هر ارسال از پیامک‌های همین گوشی؛ برای جزئیات هر نفر لمس کنید.',
+                  subtitle: 'نتیجهٔ واقعی هر ارسال از پیامک‌های همین گوشی؛ برای جزئیات هر نفر و خروجی اکسل لمس کنید.',
                   child: Column(children: [
                     for (final g in groupSends)
                       _GroupSendRow(summary: g, onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) => GroupConversationScreen(store: store, group: g.group)))),
+                        builder: (_) => SendResultScreen(store: store, summary: g)))),
                   ]),
                 ),
                 const SizedBox(height: 12),
@@ -968,6 +969,7 @@ class _GroupSendRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final s = summary;
+    final planned = s.date.isAfter(DateTime.now());
     Widget part(int n, Color color) => n == 0 ? const SizedBox.shrink()
         : Expanded(flex: n, child: ColoredBox(color: color, child: const SizedBox(height: 7)));
     return InkWell(
@@ -978,14 +980,15 @@ class _GroupSendRow extends StatelessWidget {
           Row(children: [
             Expanded(child: Text(s.group.name, maxLines: 1, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.w700))),
-            Text(Jalali.short(s.date), style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+            Text(planned ? SendPlan.when(s.date) : Jalali.short(s.date), style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
           ]),
           const SizedBox(height: 6),
           ClipRRect(borderRadius: BorderRadius.circular(4), child: Row(children: [
             part(s.sent, _green), part(s.failed, scheme.error), part(s.unknown, scheme.outline),
           ])),
           const SizedBox(height: 5),
-          Text('${Jalali.digits(s.sent)} از ${Jalali.digits(s.total)} ارسال شد'
+          Text(planned ? 'زمان‌بندی‌شده برای ${Jalali.digits(s.total)} نفر'
+              : '${Jalali.digits(s.sent)} از ${Jalali.digits(s.total)} ارسال شد'
               '${s.failed > 0 ? ' • ${Jalali.digits(s.failed)} ناموفق' : ''}'
               '${s.unknown > 0 ? ' • ${Jalali.digits(s.unknown)} در صف یا نامشخص' : ''}',
             style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant)),

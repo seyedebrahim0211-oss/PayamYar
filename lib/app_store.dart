@@ -192,6 +192,7 @@ class AppStore extends ChangeNotifier {
     templates = p.getStringList('templates_user') ?? [];
     if (android) {
       SmsBridge.listen(_onNativeEvent);
+      SmsBridge.onBulkCancelled = _forgetCancelled;
       await checkPermissions(special: false);
       if (permissions.isDefault && permissions.canRead) unawaited(loadAll());
       initialized = true;
@@ -251,7 +252,9 @@ class AppStore extends ChangeNotifier {
   /// Every recipient of a broadcast changes the SMS database several times. Re-reading the
   /// inbox for each change made the whole app lag, so it is refreshed at most every 3 seconds.
   void _refreshSoon() {
-    if (pendingSends.where((p) => p.bulk).length > 3) {
+    // A broadcast planned for tomorrow does not slow the inbox down today.
+    final soon = DateTime.now().add(const Duration(minutes: 1));
+    if (pendingSends.where((p) => p.bulk && p.deadline.isBefore(soon)).length > 3) {
       if (_debounce?.isActive ?? false) return;
       _debounce = Timer(const Duration(seconds: 3), refresh);
       return;
@@ -983,8 +986,9 @@ class AppStore extends ChangeNotifier {
 
   /// Queues one text for many recipients in a single native call, so 200 numbers are stored
   /// in about a second. Returns the accepted sends by number; on failure the reason is shown.
+  /// [at] is the moment written on every row: now, or [scheduledAt] for a planned broadcast.
   Future<Map<String, PendingSend>> sendBulk(List<String> targets, String body,
-      {required int? sim, required DateTime at, bool exactBody = false, bool stampTime = true}) async {
+      {required int? sim, required DateTime at, bool exactBody = false, DateTime? scheduledAt}) async {
     final text = exactBody ? body : settings?.withSignature(body) ?? body.trim();
     if (text.isEmpty || targets.isEmpty) return const {};
     if (!android) {
@@ -1005,14 +1009,19 @@ class AppStore extends ChangeNotifier {
     }
     final accepted = <String, PendingSend>{};
     try {
-      final delay = settings?.sendDelay ?? const Duration(seconds: 5);
+      final delay = scheduledAt?.difference(DateTime.now()) ?? settings?.sendDelay ?? const Duration(seconds: 5);
+      if (scheduledAt != null && (delay < const Duration(minutes: 1) || delay > const Duration(days: 30))) {
+        onNotice?.call('زمان ارسال باید بین ۱ دقیقه تا ۳۰ روز آینده باشد.');
+        return const {};
+      }
       for (var i = 0; i < targets.length; i += 500) {
         final part = targets.skip(i).take(500).toList();
-        final ids = await SmsBridge.queueBatch(part, text, sim, delay: delay, groupTime: stampTime ? at : null);
+        final ids = await SmsBridge.queueBatch(part, text, sim, delay: delay, groupTime: at);
         final deadline = DateTime.now().add(delay);
         for (var n = 0; n < part.length && n < ids.length; n++) {
           if (ids[n].isEmpty) continue;
-          accepted[part[n]] = PendingSend(ids[n], part[n], text, deadline, window: delay, bulk: true);
+          accepted[part[n]] = PendingSend(ids[n], part[n], text, deadline, window: delay, bulk: true,
+            scheduled: scheduledAt != null);
         }
       }
     } on PlatformException catch (e) {
@@ -1026,11 +1035,22 @@ class AppStore extends ChangeNotifier {
     return accepted;
   }
 
+  void _forgetCancelled(Set<String> ids) {
+    if (_disposed) return;
+    final gone = [for (final p in pendingSends) if (ids.contains(p.id)) p];
+    if (gone.isEmpty) return;
+    pendingSends.removeWhere((p) => ids.contains(p.id));
+    notifyListeners();
+    // A planned broadcast that never went out must not stay in the reports.
+    unawaited(smsGroups.dropCancelled({for (final p in gone) if (p.scheduled) p.to: p.deadline})
+        .catchError((_) {}));
+  }
+
   /// Cancels every recipient of a broadcast that was not attempted yet, in one step.
   Future<List<PendingSend>> undoBulk(Iterable<PendingSend> list) async {
     final Set<String> ids;
     try {
-      ids = await SmsBridge.cancelBulk([for (final p in list) p.id]);
+      ids = await SmsBridge.cancelBulk(ids: [for (final p in list) p.id]);
     } catch (_) {
       onNotice?.call('لغو ارسال انجام نشد؛ دوباره تلاش کنید.');
       return const [];
@@ -1136,7 +1156,10 @@ class AppStore extends ChangeNotifier {
     _sendPoll?.cancel();
     _debounce?.cancel();
     _reportTimer?.cancel();
-    if (android) SmsBridge.stopListening();
+    if (android) {
+      SmsBridge.stopListening();
+      SmsBridge.onBulkCancelled = null;
+    }
     smsGroups.dispose();
     folders.dispose();
     super.dispose();

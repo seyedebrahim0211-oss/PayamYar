@@ -198,7 +198,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     final saved = await CityReportService.saved();
     if (!mounted) return;
     setState(() => mine = saved);
-    if (widget.store.android && saved.any((r) => !r.closed)) await _refreshStatuses();
+    if (widget.store.android && saved.any((r) => !r.settled)) await _refreshStatuses();
   }
 
   Future<void> _refreshStatuses() async {
@@ -575,6 +575,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
                 Text(place.isEmpty ? 'موقعیت روی نقشه' : place, maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
               Text('${f.online == null ? 'پیامکی' : 'اینترنتی'} • ${_when(f.date)}', style: muted),
               if (note.isNotEmpty) Text('پاسخ: $note', style: muted.copyWith(color: scheme.onSurface)),
+              if (f.online?.after == true) Text('📷 عکس بعد از تعمیر رسیده است', style: muted.copyWith(color: scheme.primary)),
             ])),
             if (f.pending != null && f.pending!.deadline.isAfter(DateTime.now()))
               TextButton(onPressed: () => widget.store.undo(f.pending!), child: const Text('لغو')),
@@ -586,6 +587,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
   Future<void> _showReport(_Filed f) async {
     final scheme = Theme.of(context).colorScheme;
     final link = f.text.mapLink;
+    final after = f.online?.after == true ? CityReportService.afterPhoto(f.online!) : null;
     final rows = <(String, String)>[
       if (f.online != null) ('کد پیگیری', '\u2066${f.online!.code}\u2069'),
       ('زمان', _when(f.date)),
@@ -610,6 +612,22 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
                   style: TextStyle(fontSize: SType.small, color: scheme.onSurfaceVariant))),
                 Expanded(child: SelectableText(value, style: const TextStyle(height: 1.6))),
               ])),
+          if (after != null) ...[
+            const Text('بعد از تعمیر', style: TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 6),
+            FutureBuilder<Uint8List?>(future: after, builder: (_, snap) {
+              if (snap.connectionState != ConnectionState.done) {
+                return const Padding(padding: EdgeInsets.all(20), child: Center(child: CircularProgressIndicator()));
+              }
+              return snap.data == null
+                ? const Text('عکس الان باز نشد؛ اینترنت را بررسی و دوباره امتحان کنید.')
+                : ClipRRect(borderRadius: BorderRadius.circular(14), child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 340),
+                    child: Image.memory(snap.data!, fit: BoxFit.contain, cacheWidth: 1200,
+                      semanticLabel: 'عکس محل بعد از تعمیر')));
+            }),
+            const SizedBox(height: 12),
+          ],
           Wrap(spacing: 8, runSpacing: 4, children: [
             if (link != null) OutlinedButton.icon(icon: const Icon(Icons.map_outlined), label: const Text('دیدن روی نقشه'),
               onPressed: () => launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication)),

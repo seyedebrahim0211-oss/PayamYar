@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import '../sms_bridge.dart';
 import '../jalali.dart';
+import '../send_plan.dart';
 
 /// Small on-device-only view of the durable, carrier-aware SMS queue.
 /// A queued SMS must not be described as delivered.
@@ -25,6 +26,9 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
   int _issues = 0;
   int _accepted = 0;
   int _unconfirmed = 0;
+  int _quietUntil = 0;
+  int _scheduled = 0;
+  int _scheduledAt = 0;
 
   @override
   void initState() {
@@ -48,6 +52,9 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
         _issues = (state['issues'] as num?)?.toInt() ?? 0;
         _accepted = (state['accepted'] as num?)?.toInt() ?? 0;
         _unconfirmed = (state['unconfirmed'] as num?)?.toInt() ?? 0;
+        _quietUntil = (state['quietUntil'] as num?)?.toInt() ?? 0;
+        _scheduled = (state['scheduled'] as num?)?.toInt() ?? 0;
+        _scheduledAt = (state['scheduledAt'] as num?)?.toInt() ?? 0;
       });
     } catch (_) {
       // Failure to read diagnostics cannot block sending or navigation.
@@ -75,12 +82,12 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
     }
   }
 
-  Future<void> _cancel() async {
+  Future<void> _cancel({bool scheduled = false}) async {
     final approved = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('لغو پیام‌های باقی‌مانده؟'),
-        content: Text('${Jalali.digits(_queued)} پیامی که هنوز نوبتشان نشده ارسال نمی‌شوند. '
+        title: Text(scheduled ? 'لغو ارسال‌های زمان‌بندی‌شده؟' : 'لغو پیام‌های باقی‌مانده؟'),
+        content: Text('${Jalali.digits(scheduled ? _scheduled : _queued)} پیامی که هنوز نوبتشان نشده ارسال نمی‌شوند. '
           'پیام‌های ارسال‌شده برنمی‌گردند.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialog, false),
@@ -89,11 +96,14 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
             style: FilledButton.styleFrom(minimumSize: const Size(0, 48),
               backgroundColor: Theme.of(dialog).colorScheme.error,
               foregroundColor: Theme.of(dialog).colorScheme.onError),
-            child: const Text('لغو باقی‌مانده')),
+            child: Text(scheduled ? 'لغو زمان‌بندی' : 'لغو باقی‌مانده')),
         ],
       ),
     );
-    if (approved == true && mounted) await _act(SmsBridge.cancelBulk, 'پیام‌های باقی‌مانده لغو شدند.');
+    if (approved == true && mounted) {
+      await _act(() => SmsBridge.cancelBulk(scheduled: scheduled),
+        scheduled ? 'ارسال زمان‌بندی‌شده لغو شد.' : 'پیام‌های باقی‌مانده لغو شدند.');
+    }
   }
 
   @override
@@ -105,7 +115,26 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
   @override
   Widget build(BuildContext context) {
     final finished = _queued == 0 && !_waiting;
-    if (finished && _accepted + _issues == 0) return const SizedBox.shrink();
+    final idle = finished && _accepted + _issues == 0;
+    if (_scheduled > 0) {
+      return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (!idle) _run(context, finished),
+        _planned(context),
+      ]);
+    }
+    return idle ? const SizedBox.shrink() : _run(context, finished);
+  }
+
+  /// Broadcasts waiting for the day and time the user chose.
+  Widget _planned(BuildContext context) => Card(
+    margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+    child: ListTile(dense: true,
+      leading: const Icon(Icons.event_available_rounded),
+      title: Text('${Jalali.digits(_scheduled)} پیام زمان‌بندی‌شده'),
+      subtitle: Text('شروع: ${SendPlan.when(DateTime.fromMillisecondsSinceEpoch(_scheduledAt))}'),
+      trailing: TextButton(onPressed: _acting ? null : () => _cancel(scheduled: true), child: const Text('لغو'))));
+
+  Widget _run(BuildContext context, bool finished) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     String n(int value) => Jalali.digits(value);
@@ -117,6 +146,8 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
         ? 'آخرین ارسال گروهی تمام شد: ${n(_accepted)} پیام را شبکه پذیرفت.'
         : _paused
             ? 'ارسال متوقف است؛ ${n(_queued)} پیام در صف مانده.'
+            : _quietUntil > 0
+                ? 'ساعت سکوت ارسال است؛ ${n(_queued)} پیام از ${SendPlan.when(DateTime.fromMillisecondsSinceEpoch(_quietUntil))} فرستاده می‌شود.'
             : _reason.isNotEmpty
                 ? '$_reason ${n(_queued)} پیام در صف محفوظ است و هر یک دقیقه دوباره بررسی می‌شود.'
                 : 'در حال ارسال: ${n(done)} از ${n(total)}'
@@ -124,7 +155,8 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
     final warning = _issues > 0
         ? '${n(failed)} ناموفق و ${n(_unconfirmed)} بدون پاسخ شبکه؛ این پیام‌ها خودکار تکرار نمی‌شوند.'
         : null;
-    final alert = _paused || _reason.isNotEmpty;
+    final quiet = _quietUntil > 0 && !_paused;
+    final alert = !quiet && (_paused || _reason.isNotEmpty);
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -138,7 +170,7 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
         Row(children: [
           Icon(finished ? Icons.task_alt_rounded : alert ? Icons.pause_circle_outline_rounded
-              : Icons.schedule_send_rounded,
+              : quiet ? Icons.bedtime_outlined : Icons.schedule_send_rounded,
             color: alert ? colors.error : colors.primary),
           const SizedBox(width: 9),
           Expanded(child: Text(status, style: theme.textTheme.bodySmall,
@@ -153,10 +185,10 @@ class _BulkQueueNoticeState extends State<BulkQueueNotice> {
           child: Text(warning, style: theme.textTheme.labelSmall?.copyWith(color: colors.error),
             maxLines: 2, overflow: TextOverflow.ellipsis)),
         if (_queued > 0) Wrap(alignment: WrapAlignment.end, children: [
-          if (alert)
+          if (alert || quiet)
             TextButton.icon(
               onPressed: _acting ? null : () => _act(SmsBridge.resumeBulk, 'ارسال از سر گرفته شد.'),
-              icon: const Icon(Icons.play_arrow_rounded, size: 18), label: const Text('ادامه ارسال'))
+              icon: const Icon(Icons.play_arrow_rounded, size: 18), label: Text(quiet ? 'همین حالا بفرست' : 'ادامه ارسال'))
           else
             TextButton.icon(
               onPressed: _acting ? null : () => _act(SmsBridge.pauseBulk, 'ارسال پس از پیام فعلی متوقف می‌شود.'),

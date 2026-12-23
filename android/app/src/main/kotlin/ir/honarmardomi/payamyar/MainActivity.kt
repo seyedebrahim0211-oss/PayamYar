@@ -71,7 +71,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private val queueWorker = Executors.newSingleThreadExecutor()
     private fun workerFor(method: String) = when (method) {
         "contactNames", "contactPhoto", "listContacts" -> contactsWorker
-        "queueSmsBatch", "queueSms", "cancelBulkSms", "pauseBulkSms", "pendingSms" -> queueWorker
+        "queueSmsBatch", "queueSms", "cancelBulkSms", "pauseBulkSms", "recheckBulkSms", "pendingSms" -> queueWorker
         else -> worker
     }
     private val handler = Handler(Looper.getMainLooper())
@@ -251,6 +251,8 @@ open class MainActivity : FlutterFragmentActivity() {
                     }.start()
                 }
                 "specialAccess" -> result.success(specialAccess())
+                "deviceInfo" -> result.success(DeviceSupport.info(this))
+                "openBackgroundSettings" -> result.success(DeviceSupport.openBackgroundSettings(this))
                 // Cheap system lookups the first frame depends on: answer without queueing.
                 "isAvailable" -> result.success(packageManager.hasSystemFeature(
                     if (Build.VERSION.SDK_INT >= 33) PackageManager.FEATURE_TELEPHONY_MESSAGING
@@ -507,7 +509,10 @@ open class MainActivity : FlutterFragmentActivity() {
                             "bulkSmsState" -> SmsCore.bulkState(this)
                             "resumeBulkSms" -> SmsCore.resumeBulk(this)
                             "pauseBulkSms" -> SmsCore.pauseBulk(this)
-                            "cancelBulkSms" -> SmsCore.cancelBulk(this, call.argument<List<String>>("ids")?.toSet())
+                            "cancelBulkSms" -> SmsCore.cancelBulk(this, call.argument<List<String>>("ids")?.toSet(),
+                                call.argument<Boolean>("scheduled") == true)
+                            "recheckBulkSms" -> { SmsCore.recoverBulk(this); true }
+                            "failureReasons" -> SmsCore.failureReasons(this)
                             "queueSmsBatch" -> SmsCore.queueBatch(this,
                                 call.argument<List<String>>("to").orEmpty(), call.argument<String>("body").orEmpty(),
                                 call.argument<Int>("subscriptionId") ?: -1,

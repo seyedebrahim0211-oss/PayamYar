@@ -55,6 +55,8 @@ class SmsGroupStore extends ChangeNotifier {
   static const storageKey = 'payamyar_sms_groups_v1';
   static const batchKey = 'payamyar_group_batch_v1';
   static const maxMembers = 500;
+  /// Group id of a broadcast to hand-picked numbers that were not saved as a group.
+  static const adhocId = 'adhoc';
   final List<SmsGroup> _groups = [];
   final List<SmsGroupBatch> _batches = [];
   List<SmsGroupBatch> batchesFor(String groupId) => List.unmodifiable(
@@ -126,6 +128,16 @@ class SmsGroupStore extends ChangeNotifier {
     await p.setStringList(batchKey, _batches.map((e) => jsonEncode(e.toJson())).toList());
     if (remaining.isEmpty) await Vault.remove(batch.vaultKey);
     notifyListeners();
+  }
+
+  /// Forgets recipients of planned broadcasts that were cancelled before their time.
+  Future<void> dropCancelled(Map<String, DateTime> planned) async {
+    final due = {for (final e in planned.entries) normalize(e.key): e.value.millisecondsSinceEpoch};
+    for (final batch in _batches.toList()) {
+      final gone = [for (final e in batch.acceptedAt.entries)
+        if (due[e.key] case final int at) if ((e.value - at).abs() <= 5000) e.key];
+      if (gone.isNotEmpty) await removeRecipientsFromBatch(batch.id, gone);
+    }
   }
 
   Future<String?> batchBody(SmsGroupBatch batch) => Vault.get(batch.vaultKey);

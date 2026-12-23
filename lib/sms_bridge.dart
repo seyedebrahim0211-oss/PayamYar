@@ -228,8 +228,36 @@ class SmsBridge {
   static Future<bool> pauseBulk() async =>
     supported && (await _channel.invokeMethod<bool>('pauseBulkSms') ?? false);
   /// Cancels recipients that were never attempted (all, or only [ids]); returns the cancelled ids.
-  static Future<Set<String>> cancelBulk([List<String>? ids]) async => !supported ? const {} :
-    (await _channel.invokeListMethod<String>('cancelBulkSms', {'ids': ids}) ?? const []).toSet();
+  /// With [scheduled], every broadcast planned for later instead of the one being sent now.
+  static Future<Set<String>> cancelBulk({List<String>? ids, bool scheduled = false}) async {
+    if (!supported) return const {};
+    final gone = (await _channel.invokeListMethod<String>('cancelBulkSms',
+      {'ids': ids, 'scheduled': scheduled}) ?? const []).toSet();
+    if (gone.isNotEmpty) onBulkCancelled?.call(gone);
+    return gone;
+  }
+  /// Lets the store forget cancelled recipients, wherever the cancel button was.
+  static void Function(Set<String> ids)? onBulkCancelled;
+
+  /// Applies changed quiet hours to a queue that is already waiting.
+  static Future<void> recheckBulk() async {
+    if (supported) await _channel.invokeMethod<bool>('recheckBulkSms');
+  }
+
+  /// Why recent sends failed, by SMS id.
+  static Future<Map<int, String>> failureReasons() async {
+    if (!supported) return const {};
+    final raw = await _channel.invokeMapMethod<String, String>('failureReasons') ?? const {};
+    return {for (final e in raw.entries) if (int.tryParse(e.key) != null) int.parse(e.key): e.value};
+  }
+
+  /// Maker, model and Android version for the user's own error report.
+  static Future<Map<String, dynamic>> deviceInfo() async =>
+    supported ? await _channel.invokeMapMethod<String, dynamic>('deviceInfo') ?? {} : {};
+
+  /// Opens the maker's own background settings: 'maker', 'app' (Android's app page) or ''.
+  static Future<String> openBackgroundSettings() async =>
+    supported ? await _channel.invokeMethod<String>('openBackgroundSettings') ?? '' : '';
   static Future<bool> resumeBulk() async =>
     supported && (await _channel.invokeMethod<bool>('resumeBulkSms') ?? false);
 
