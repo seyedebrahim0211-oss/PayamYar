@@ -107,6 +107,27 @@ void main() {
     expect(offline.single.status, 'review');
   });
 
+  test('the repair photo is announced, fetched with the private key and must be a JPEG', () async {
+    await CityReportService.remember('137-14', 'روشنایی', 'cd' * 16, text: _report.text);
+    final done = await CityReportService.refreshStatuses(client: MockClient((_) async =>
+      http.Response(jsonEncode({'status': 'done', 'note': '', 'after': false}), 200)));
+    expect(done.single.closed, isTrue);
+    expect(done.single.settled, isFalse); // The photo may still come.
+    final fresh = (await CityReportService.refreshStatuses(client: MockClient((_) async =>
+      http.Response(jsonEncode({'status': 'done', 'note': '', 'after': true}), 200)))).single;
+    expect([fresh.after, fresh.settled], [true, true]);
+    expect((await CityReportService.saved()).single.after, isTrue);
+    final photo = await CityReportService.afterPhoto(fresh, client: MockClient((request) async {
+      expect(request.url.path, endsWith('/reports/14/after'));
+      expect(request.url.query, isEmpty);
+      expect(request.headers['X-PayamYar-Report'], 'cd' * 16);
+      return http.Response.bytes([0xFF, 0xD8, 0xFF, 0xE0], 200);
+    }));
+    expect(photo, isNotNull);
+    expect(await CityReportService.afterPhoto(fresh,
+      client: MockClient((_) async => http.Response('<html>', 200))), isNull);
+  });
+
   test('invisible direction marks do not make a phone number invalid', () {
     expect(SmsBridge.normalizeNumber('\u202A+989121234567\u202C'), '+989121234567');
     expect(ConversationLogic.normalize('\u202A+98 912 123 4567\u202C'), '09121234567');
@@ -126,6 +147,7 @@ void main() {
     expect(find.text('افزودن موقعیت من'), findsOneWidget);
     expect(find.text('شماره تماس برای پیگیری (اختیاری)'), findsOneWidget);
     expect(find.text('افزودن عکس خرابی'), findsOneWidget);
+    expect(find.text('گرفتن عکس'), findsOneWidget);
     expect(find.byTooltip('شماره دریافت گزارش پیامکی'), findsNothing);
   });
 
@@ -139,7 +161,14 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Directionality(textDirection: TextDirection.rtl,
       child: CityReportScreen(store: store))));
     await tester.pumpAndSettle();
-    expect(find.text('اینترنتی'), findsNothing);
+    // Both ways are always offered; without a server the user is told, not blocked.
+    expect(find.text('پیامکی'), findsOneWidget);
+    expect(find.text('اینترنتی'), findsOneWidget);
+    await tester.tap(find.text('اینترنتی'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('می‌توانید امتحان کنید یا پیامک بفرستید'), findsOneWidget);
+    await tester.tap(find.text('پیامکی'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('ارسال گزارش با پیامک'));
     await tester.pumpAndSettle();
     expect(find.text('نوع خرابی را انتخاب کنید.'), findsOneWidget);

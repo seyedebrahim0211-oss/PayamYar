@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../jalali.dart';
+import '../persian_sort.dart';
 import '../recipient_suggestions.dart';
 
 /// In-app contact list, without launching Android's external contact picker.
@@ -8,7 +9,6 @@ Future<Set<String>?> showContactPicker(
   required List<Map<String, String>> contacts,
   required Set<String> selected,
   int maxSelection = 500,
-  Map<String, int> frequency = const {},
 }) {
   return showModalBottomSheet<Set<String>>(
     context: context,
@@ -19,7 +19,6 @@ Future<Set<String>?> showContactPicker(
       contacts: contacts,
       initial: selected,
       limit: maxSelection,
-      frequency: frequency,
     ),
   );
 }
@@ -28,12 +27,10 @@ class _ContactPicker extends StatefulWidget {
   final List<Map<String, String>> contacts;
   final Set<String> initial;
   final int limit;
-  final Map<String, int> frequency;
   const _ContactPicker({
     required this.contacts,
     required this.initial,
     required this.limit,
-    required this.frequency,
   });
 
   @override
@@ -46,14 +43,49 @@ class _ContactPickerState extends State<_ContactPicker> {
 
   @override
   void dispose() {
+    scroll.dispose();
     search.dispose();
     super.dispose();
   }
 
-  List<Map<String, String>> get filtered =>
-      RecipientSuggestions.rank(widget.contacts, widget.frequency, search.text,
-        limit: widget.contacts.length);
+  final scroll = ScrollController();
+  late final _sorted = PersianSort.sorted(widget.contacts, (c) => c['name'] ?? '');
+  String? _cachedFor;
+  List<Map<String, String>> _filtered = const [];
+  /// Section titles (String) and contacts, in display order.
+  List<Object> _rows = const [];
 
+  /// Rebuilt only when the search text changes, not on every tick of a checkbox.
+  void _refilter() {
+    final query = search.text.trim();
+    if (query == _cachedFor) return;
+    _cachedFor = query;
+    if (query.isEmpty) {
+      final starred = [for (final c in _sorted) if (c['starred'] == '1') c];
+      _filtered = _sorted;
+      _rows = [
+        if (starred.isNotEmpty) ...['★ برگزیده‌ها', ...starred],
+      ];
+      String? letter;
+      for (final c in _sorted) {
+        if (c['starred'] == '1') continue;
+        final section = PersianSort.section(c['name'] ?? '');
+        if (section != letter) _rows.add(letter = section);
+        _rows.add(c);
+      }
+    } else {
+      final hits = RecipientSuggestions.rank(widget.contacts, const {}, query,
+        limit: widget.contacts.length).toSet();
+      _filtered = [for (final c in _sorted) if (hits.contains(c)) c];
+      _rows = [..._filtered];
+    }
+  }
+
+  /// Alphabetical like the list, then numbers that are not in the phone book.
+  Set<String> get _result => {
+    for (final c in _sorted) if (selected.contains(c['number'])) c['number']!,
+    ...selected,
+  };
 
   void _toggle(String number) {
     if (selected.contains(number)) {
@@ -90,7 +122,8 @@ class _ContactPickerState extends State<_ContactPicker> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final visible = filtered;
+    _refilter();
+    final visible = _filtered;
     final allPicked = visible.isNotEmpty &&
         visible.every((c) => selected.contains(c['number']));
     // Shrink above the keyboard so search results and the confirm button stay reachable.
@@ -147,14 +180,20 @@ class _ContactPickerState extends State<_ContactPicker> {
         if (search.text.trim().isEmpty)
           const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 7),
             child: Align(alignment: AlignmentDirectional.centerStart,
-              child: Text('بر اساس بیشترین پیام ارسالی، سپس نام مخاطب'))),
+              child: Text('برگزیده‌ها، سپس به ترتیب حروف الفبا'))),
         const Divider(height: 1),
         Expanded(child: visible.isEmpty
           ? const Center(child: Text('مخاطبی پیدا نشد.'))
-          : ListView.builder(
-              itemCount: visible.length,
+          : Scrollbar(controller: scroll, interactive: true, thickness: 7, child: ListView.builder(
+              controller: scroll,
+              itemCount: _rows.length,
               itemBuilder: (context, index) {
-                final c = visible[index];
+                final row = _rows[index];
+                if (row is String) {
+                  return Padding(padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
+                    child: Text(row, style: TextStyle(color: colors.primary, fontWeight: FontWeight.w900)));
+                }
+                final c = row as Map<String, String>;
                 final name = c['name'] ?? '';
                 final number = c['number'] ?? '';
                 final checked = selected.contains(number);
@@ -173,11 +212,11 @@ class _ContactPickerState extends State<_ContactPicker> {
                     textAlign: TextAlign.right),
                 );
               },
-            )),
+            ))),
         SafeArea(top: false, child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: FilledButton.icon(
-            onPressed: () => Navigator.of(context).pop(selected),
+            onPressed: () => Navigator.of(context).pop(_result),
             icon: const Icon(Icons.check_rounded),
             label: Text('تأیید ${Jalali.digits(selected.length)} مخاطب'),
           ),

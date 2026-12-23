@@ -31,7 +31,7 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - name: Check the city report plugin
-        run: php -l wordpress/payamyar-137/payamyar-137.php && php wordpress/tests/payamyar-137-test.php
+        run: php -l wordpress/payamyar-137/payamyar-137.php && php -l wordpress/payamyar-137/dashboard.php && php wordpress/tests/payamyar-137-test.php
       - run: flutter test
         env:
           PAYAMYAR_PREVIEW_DIR: ${{ runner.temp }}/notification-preview

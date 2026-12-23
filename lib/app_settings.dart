@@ -140,6 +140,19 @@ class AppSettings extends ChangeNotifier {
   int quietStart = 23 * 60;
   int quietEnd = 7 * 60;
 
+  // ── group sending ──
+  /// No broadcast SMS leaves the phone in this window; read natively by SmsCore.kt.
+  bool sendQuiet = false;
+  int sendQuietStart = 22 * 60;
+  int sendQuietEnd = 8 * 60;
+  /// Price of one SMS part in toman, entered by the user; 0 = not set.
+  double smsPrice = 0;
+
+  /// Large text and only a few main buttons on the first screen.
+  bool simpleMode = false;
+  /// Text scale before the phone's own setting; simple mode never goes below 1.3.
+  double get textScale => simpleMode && scale < 1.3 ? 1.3 : scale;
+
   /// Scheduled dark mode is local to the device and never depends on location.
   ThemeMode effectiveMode(DateTime now) {
     if (!autoNight) return mode;
@@ -184,6 +197,11 @@ class AppSettings extends ChangeNotifier {
     quietHours = p.getBool('quietHours') ?? false;
     quietStart = (p.getInt('quietStart') ?? 23 * 60).clamp(0, 1439).toInt();
     quietEnd = (p.getInt('quietEnd') ?? 7 * 60).clamp(0, 1439).toInt();
+    sendQuiet = p.getBool('sendQuiet') ?? false;
+    sendQuietStart = (p.getInt('sendQuietStart') ?? 22 * 60).clamp(0, 1439).toInt();
+    sendQuietEnd = (p.getInt('sendQuietEnd') ?? 8 * 60).clamp(0, 1439).toInt();
+    smsPrice = _price(p.getDouble('smsPrice') ?? 0);
+    simpleMode = p.getBool('simpleMode') ?? false;
     notifyInApp = p.getBool('notifyInApp') ?? true;
     // Migration: retire the old vivid/minimal pop-ups. One unified glass style.
     bannerStyle = BannerStyle.glass;
@@ -220,6 +238,7 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
+  static double _price(double value) => value.isFinite ? value.clamp(0, 100000).toDouble() : 0;
   static int _capacity(int value) => const [500, 1000, 2000].contains(value) ? value : 500;
 
   Future<void> _loadWallpaper() async {
@@ -245,7 +264,8 @@ class AppSettings extends ChangeNotifier {
       bool? sendDelayEnabled, int? sendDelaySeconds, SentFeedback? sentFeedback, bool? enterToSend,
       bool? signatureEnabled, String? signature, bool? smartReplies, int? replyTone, int? recipientCapacity,
        bool? swipeTabs, bool? swipeRows, bool? reduceEffects, ChatStyle? chatStyle,
-      double? bubbleText, bool? quietHours, int? quietStart, int? quietEnd}) async {
+      double? bubbleText, bool? quietHours, int? quietStart, int? quietEnd,
+      bool? sendQuiet, int? sendQuietStart, int? sendQuietEnd, double? smsPrice, bool? simpleMode}) async {
     this.palette = palette ?? this.palette;
     this.mode = mode ?? this.mode;
     this.autoNight = autoNight ?? this.autoNight;
@@ -276,6 +296,11 @@ class AppSettings extends ChangeNotifier {
     this.quietHours = quietHours ?? this.quietHours;
     this.quietStart = quietStart ?? this.quietStart;
     this.quietEnd = quietEnd ?? this.quietEnd;
+    this.sendQuiet = sendQuiet ?? this.sendQuiet;
+    this.sendQuietStart = (sendQuietStart ?? this.sendQuietStart).clamp(0, 1439).toInt();
+    this.sendQuietEnd = (sendQuietEnd ?? this.sendQuietEnd).clamp(0, 1439).toInt();
+    this.smsPrice = _price(smsPrice ?? this.smsPrice);
+    this.simpleMode = simpleMode ?? this.simpleMode;
     notifyListeners();
     await _save();
   }
@@ -298,6 +323,11 @@ class AppSettings extends ChangeNotifier {
     await p.setBool('quietHours', quietHours);
     await p.setInt('quietStart', quietStart);
     await p.setInt('quietEnd', quietEnd);
+    await p.setBool('sendQuiet', sendQuiet);
+    await p.setInt('sendQuietStart', sendQuietStart);
+    await p.setInt('sendQuietEnd', sendQuietEnd);
+    await p.setDouble('smsPrice', smsPrice);
+    await p.setBool('simpleMode', simpleMode);
     await p.setBool('sendDelayEnabled', sendDelayEnabled);
     await p.setInt('sendDelaySeconds', sendDelaySeconds);
     await p.setBool('enterToSend', enterToSend);
@@ -440,6 +470,8 @@ class AppSettings extends ChangeNotifier {
     'signature': signature, 'smartReplies': smartReplies, 'replyTone': replyTone, 'recipientCapacity': recipientCapacity, 'swipeTabs': swipeTabs, 'swipeRows': swipeRows,
      'reduceEffects': reduceEffects, 'chatStyle': chatStyle.index,
     'bubbleText': bubbleText, 'quietHours': quietHours, 'quietStart': quietStart, 'quietEnd': quietEnd,
+    'sendQuiet': sendQuiet, 'sendQuietStart': sendQuietStart, 'sendQuietEnd': sendQuietEnd,
+    'smsPrice': smsPrice, 'simpleMode': simpleMode,
     ...notifyJson(),
   };
 
@@ -467,6 +499,8 @@ class AppSettings extends ChangeNotifier {
       bubbleText: d('bubbleText')?.clamp(13, 20).toDouble(),
       quietHours: v<bool>('quietHours'), quietStart: i('quietStart')?.clamp(0, 1439).toInt(),
       quietEnd: i('quietEnd')?.clamp(0, 1439).toInt(),
+      sendQuiet: v<bool>('sendQuiet'), sendQuietStart: i('sendQuietStart'), sendQuietEnd: i('sendQuietEnd'),
+      smsPrice: d('smsPrice'), simpleMode: v<bool>('simpleMode'),
     );
     await _restoreNotify(j);
   }

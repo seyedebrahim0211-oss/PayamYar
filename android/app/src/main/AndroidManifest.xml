@@ -85,6 +85,10 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled transient sender chat head for incoming SMS and accessible floating cards; automatically stops after a configured timeout."/>
         </service>
+        <service android:name=".BulkSendService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Sends an SMS broadcast that the user confirmed, one paced recipient at a time, with visible progress and a pause button; stops when the queue is empty."/>
+        </service>
         <service android:name=".RespondService" android:exported="true" android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE">
             <intent-filter>
                 <action android:name="android.intent.action.RESPOND_VIA_MESSAGE"/>

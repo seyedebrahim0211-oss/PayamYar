@@ -23,7 +23,7 @@ class _WhatsNewCardState extends State<WhatsNewCard> {
   Widget build(BuildContext context) => marker == null ? const SizedBox.shrink() :
     Card(margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5), child: ListTile(
       leading: const Icon(Icons.new_releases_outlined), title: const Text('تازه‌های پیام‌یار'),
-      subtitle: const Text('سامانه ۱۳۷ شهرداری بشرویه با ظاهر تازه بالای گفتگوهاست: خرابی را در سه گام گزارش دهید و همهٔ گزارش‌ها را در «گزارش‌های من» ببینید.', maxLines: 5),
+      subtitle: const Text('ارسال گروهی سریع‌تر، با زمان‌بندی، ساعت سکوت، برآورد هزینه و خروجی اکسل. مخاطبین الفبایی، گزارش ۱۳۷ با عکس و خبر رفع خرابی، و حالت ساده برای سالمندان. ابزارهای کم‌کاربرد به دکمهٔ «ابزارها» رفته‌اند.', maxLines: 7),
       trailing: IconButton(tooltip: 'بستن تازه‌ها', icon: const Icon(Icons.close), onPressed: () async {
         final version = marker!;
         setState(() => marker = null);

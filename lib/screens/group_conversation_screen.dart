@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../app_store.dart';
 import '../jalali.dart';
 import '../message_logic.dart';
+import '../persian_sort.dart';
 import '../sms_bridge.dart';
 import '../sms_groups.dart';
 import 'compose_screen.dart';
@@ -50,6 +51,8 @@ class _GroupConversationScreenState extends State<GroupConversationScreen> {
   String _statusFilter = 'all';
   List<_GroupRow>? _cachedBroadcasts;
   int _cachedRevision = -1;
+  /// Recipient and text of every waiting send; rebuilt once per frame, not once per row.
+  Set<String> _queued = const {};
 
   AppStore get store => widget.store;
   SmsGroup get group {
@@ -218,7 +221,7 @@ class _GroupConversationScreenState extends State<GroupConversationScreen> {
   }
 
   void _showMemberChats() {
-    final members = group.recipients;
+    final members = PersianSort.sorted(group.recipients, _displayName);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -259,14 +262,23 @@ class _GroupConversationScreenState extends State<GroupConversationScreen> {
     );
   }
 
+  bool _isQueued(_GroupRow entry) => _queued.contains('${_key(entry.recipient)}|${entry.body.trim()}');
+
+  /// Without a phone record the outcome is unknown, never "failed": the SMS may have been
+  /// deleted, cancelled, or the inbox may still be loading.
+  String _bucket(_GroupRow r) {
+    final record = r.record;
+    if (record?.failedSendOrDelivery == true) return 'failed';
+    if (r.confirmed && record?.type == 2) return 'sent';
+    return 'pending';
+  }
+
   Widget _item(_GroupRow entry, ColorScheme scheme) {
     final name = _displayName(entry.recipient);
     final known = name != entry.recipient;
     final record = entry.record;
     final failed = record?.failedSendOrDelivery == true;
-    final inQueue = !failed && !entry.incoming && !entry.privateMessage &&
-      store.pendingSends.any((p) =>
-          _key(p.to) == _key(entry.recipient) && p.body.trim() == entry.body.trim());
+    final inQueue = !failed && !entry.incoming && !entry.privateMessage && _isQueued(entry);
     final status = failed
         ? (record!.type == 5 ? 'ارسال نشد' : 'تحویل ناموفق')
         : entry.incoming ? 'پیام خصوصی دریافتی'
@@ -275,7 +287,7 @@ class _GroupConversationScreenState extends State<GroupConversationScreen> {
         : record?.type == 4 || record?.type == 6 || inQueue ? 'در صف ارسال'
         : record?.delivery == 0 ? 'تحویل تأیید شد'
         : entry.confirmed ? 'ثبت‌شده در پیامک‌های گوشی'
-        : 'وضعیت ارسال نیاز به بررسی دارد';
+        : 'در پیامک‌های گوشی پیدا نشد (لغو یا حذف شده)';
     final color = failed ? scheme.errorContainer
         : entry.incoming ? scheme.surfaceContainerHigh : scheme.primaryContainer;
     return Padding(
@@ -419,6 +431,7 @@ class _GroupConversationScreenState extends State<GroupConversationScreen> {
               if (!_showMemberHistory && !snap.hasData) {
                 return const Center(child: CircularProgressIndicator());
               }
+              _queued = {for (final p in store.pendingSends) '${_key(p.to)}|${p.body.trim()}'};
               final rows = _showMemberHistory
                   ? _memberTimeline() : _timeline(snap.data ?? const <_BatchBody>[]);
               if (rows.isEmpty) {
@@ -429,17 +442,14 @@ class _GroupConversationScreenState extends State<GroupConversationScreen> {
                     textAlign: TextAlign.center)));
               }
               final sent = rows.where((r) => !r.incoming && !r.privateMessage).toList();
-              final failedCount = sent.where((r) => r.record?.failedSendOrDelivery == true).length;
-              final registered = sent.where((r) => r.confirmed &&
-                  r.record?.failedSendOrDelivery != true && r.record?.type == 2).length;
+              final failedCount = sent.where((r) => _bucket(r) == 'failed').length;
+              final retryable = sent.where((r) => r.record?.failedSendOrDelivery == true).length;
+              final registered = sent.where((r) => _bucket(r) == 'sent').length;
               final unknown = sent.length - failedCount - registered;
               final filtered = _showMemberHistory ? rows : rows.where((r) {
                 if (_statusFilter == 'all') return true;
                 if (r.incoming || r.privateMessage) return false;
-                final failed = r.record?.failedSendOrDelivery == true;
-                if (_statusFilter == 'failed') return failed;
-                final registered = !failed && r.confirmed && r.record?.type == 2;
-                return _statusFilter == 'sent' ? registered : !failed && !registered;
+                return _bucket(r) == _statusFilter;
               }).toList(growable: false);
               return Column(children: [
                 Padding(
@@ -453,18 +463,18 @@ class _GroupConversationScreenState extends State<GroupConversationScreen> {
                       Chip(avatar: Icon(Icons.error_outline, size: 16, color: scheme.error),
                           label: Text('${Jalali.digits(failedCount)} ناموفق')),
                       Chip(avatar: const Icon(Icons.schedule_rounded, size: 16),
-                          label: Text('${Jalali.digits(unknown)} در انتظار بررسی')),
+                          label: Text('${Jalali.digits(unknown)} در صف یا نامشخص')),
                     ],
                   ),
                 ),
-                if (!_showMemberHistory && failedCount > 0)
+                if (!_showMemberHistory && retryable > 0)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     child: SizedBox(
                       width: double.infinity,
                       child: OutlinedButton.icon(
                         icon: const Icon(Icons.restart_alt_rounded),
-                        label: Text('انتخاب و ارسال مجدد ${Jalali.digits(failedCount)} پیام ناموفق'),
+                        label: Text('انتخاب و ارسال مجدد ${Jalali.digits(retryable)} پیام ناموفق'),
                         onPressed: () async {
                           final ids = sent.where((r) => r.record?.failedSendOrDelivery == true)
                               .map((r) => r.record?.id).whereType<int>().toSet();

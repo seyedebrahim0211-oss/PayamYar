@@ -110,28 +110,29 @@ class _FailedMessagesScreenState extends State<FailedMessagesScreen> {
     setState(() => _busy = true);
     var queued = 0;
     try {
+      // One native call per distinct text; a broadcast normally has a single one.
+      final byBody = <String, List<MessageRecord>>{};
       for (final message in chosen) {
-        // Real queue IDs are the only evidence a retry was accepted.
+        (byBody[message.body] ??= []).add(message);
+      }
+      for (final entry in byBody.entries) {
         final at = DateTime.now();
-        final pending = await widget.store.send(
-            message.sender, message.body, exactBody: true,
-            groupSim: batchSim, groupTime: batchSim == null ? null : at,
-            silent: true);
-        if (pending != null) {
-          queued++;
+        // The same number can have failed twice; it gets the retried text only once.
+        final byNumber = {for (final m in entry.value.reversed) m.sender: m};
+        final accepted = await widget.store.sendBulk(byNumber.keys.toList(), entry.key,
+          sim: batchSim, at: at, exactBody: true);
+        if (accepted.isEmpty) continue;
+        queued += accepted.length;
+        for (final message in entry.value) {
+          if (!accepted.containsKey(message.sender)) continue;
           _retried.add(message.id!);
           _selected.remove(message.id);
-          try {
-            await widget.store.smsGroups.recordRetryForFailed(
-              recipient: message.sender,
-              originalBody: message.body,
-              originalDate: message.date,
-              newBody: pending.body,
-              queuedAt: at,
-            );
-          } catch (_) {
-            widget.store.onNotice?.call('پیام در صف قرار گرفت، اما ثبت سابقهٔ گروه ممکن نشد.');
-          }
+        }
+        try {
+          await widget.store.smsGroups.recordRetries(body: entry.key, queuedAt: at,
+            originals: {for (final to in accepted.keys) to: byNumber[to]!.date});
+        } catch (_) {
+          widget.store.onNotice?.call('پیام در صف قرار گرفت، اما ثبت سابقهٔ گروه ممکن نشد.');
         }
       }
     } finally {

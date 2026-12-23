@@ -5,6 +5,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'app_settings.dart';
 import 'app_store.dart';
 import 'design/tokens.dart';
+import 'error_log.dart';
 import 'sms_bridge.dart';
 import 'screens/glass_banner.dart';
 import 'screens/home_screen.dart';
@@ -13,7 +14,10 @@ import 'security/app_lock.dart';
 
 export 'app_settings.dart';
 
-void main() => runApp(const PayamYar());
+void main() {
+  ErrorLog.install();
+  runApp(const PayamYar());
+}
 
 class PayamYar extends StatefulWidget {
   const PayamYar({super.key});
@@ -125,7 +129,7 @@ class _PayamYarState extends State<PayamYar> with WidgetsBindingObserver {
             // In-app size multiplies the system size; clamp the product so a large
             // system font plus a large in-app setting cannot break every layout.
             data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(
-              (settings.scale * MediaQuery.textScalerOf(context).scale(16) / 16).clamp(0.85, 1.6).toDouble())),
+              (settings.textScale * MediaQuery.textScalerOf(context).scale(16) / 16).clamp(0.85, 1.6).toDouble())),
             child: LockGate(
               lock: AppLock.instance,
               child: BannerHost(store: store, settings: settings, child: child!),

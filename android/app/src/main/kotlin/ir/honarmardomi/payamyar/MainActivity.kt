@@ -50,7 +50,7 @@ open class MainActivity : FlutterFragmentActivity() {
             return token
         }
     }
-    // Accessed by the single SMS worker. Reuse the same snapshot for the
+    // Accessed by the single contacts worker. Reuse the same snapshot for the
     // first inbox page and the rest of the history, then refresh periodically.
     private var nameIndex: Map<String, String> = emptyMap()
     private var nameIndexAt = -1L
@@ -65,6 +65,15 @@ open class MainActivity : FlutterFragmentActivity() {
     private var location: LocationChannel? = null
     private var smsBackup: SmsBackupChannel? = null
     private val worker = Executors.newSingleThreadExecutor()
+    // Phone-book reads and bulk queueing can take seconds; SIM, status and inbox calls must not
+    // wait for them. nameIndex is only touched here.
+    private val contactsWorker = Executors.newSingleThreadExecutor()
+    private val queueWorker = Executors.newSingleThreadExecutor()
+    private fun workerFor(method: String) = when (method) {
+        "contactNames", "contactPhoto", "listContacts" -> contactsWorker
+        "queueSmsBatch", "queueSms", "cancelBulkSms", "pauseBulkSms", "recheckBulkSms", "pendingSms" -> queueWorker
+        else -> worker
+    }
     private val handler = Handler(Looper.getMainLooper())
     private val observer = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
@@ -165,7 +174,8 @@ open class MainActivity : FlutterFragmentActivity() {
         VaultChannel(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         // Resume only untouched persisted messages after process restart or force-stop.
         // Run off the UI thread: hundreds of encrypted queue rows can exist.
-        worker.execute { runCatching { SmsCore.resume(applicationContext) } }
+        // On its own thread: the first screen must not wait behind it on [worker].
+        Thread { runCatching { SmsCore.resume(applicationContext) } }.start()
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "biometricAvailable" -> result.success(BiometricManager.from(this)
@@ -241,6 +251,13 @@ open class MainActivity : FlutterFragmentActivity() {
                     }.start()
                 }
                 "specialAccess" -> result.success(specialAccess())
+                "deviceInfo" -> result.success(DeviceSupport.info(this))
+                "openBackgroundSettings" -> result.success(DeviceSupport.openBackgroundSettings(this))
+                // Cheap system lookups the first frame depends on: answer without queueing.
+                "isAvailable" -> result.success(packageManager.hasSystemFeature(
+                    if (Build.VERSION.SDK_INT >= 33) PackageManager.FEATURE_TELEPHONY_MESSAGING
+                    else PackageManager.FEATURE_TELEPHONY))
+                "permissionStatus" -> result.success(permissionMap())
                 "requestBatteryExemption" -> {
                     try {
                         startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
@@ -478,11 +495,9 @@ open class MainActivity : FlutterFragmentActivity() {
                         else null)
                     intent = Intent(this, MainActivity::class.java)
                 }
-                else -> worker.execute {
+                else -> workerFor(call.method).execute {
                     try {
                         val value: Any? = when (call.method) {
-                            "isAvailable" -> packageManager.hasSystemFeature(if (Build.VERSION.SDK_INT >= 33) PackageManager.FEATURE_TELEPHONY_MESSAGING else PackageManager.FEATURE_TELEPHONY)
-                            "permissionStatus" -> permissionMap()
                             "readMessages" -> SmsCore.read(this, call.argument<Int>("limit") ?: 300)
                             "resolveSendSim" -> SmsCore.resolveSubscription(this, call.argument<Int>("sim") ?: -1)
                             "subscriptions" -> SmsCore.subscriptions(this)
@@ -493,6 +508,16 @@ open class MainActivity : FlutterFragmentActivity() {
                             "pendingSms" -> SmsCore.pending(this)
                             "bulkSmsState" -> SmsCore.bulkState(this)
                             "resumeBulkSms" -> SmsCore.resumeBulk(this)
+                            "pauseBulkSms" -> SmsCore.pauseBulk(this)
+                            "cancelBulkSms" -> SmsCore.cancelBulk(this, call.argument<List<String>>("ids")?.toSet(),
+                                call.argument<Boolean>("scheduled") == true)
+                            "recheckBulkSms" -> { SmsCore.recoverBulk(this); true }
+                            "failureReasons" -> SmsCore.failureReasons(this)
+                            "queueSmsBatch" -> SmsCore.queueBatch(this,
+                                call.argument<List<String>>("to").orEmpty(), call.argument<String>("body").orEmpty(),
+                                call.argument<Int>("subscriptionId") ?: -1,
+                                call.argument<Number>("delayMs")?.toLong() ?: 5000L,
+                                call.argument<Number>("groupTime")?.toLong())
                             "contactNames" -> {
                                 if (call.argument<Boolean>("force") == true) nameIndexAt = -1
                                 contactNames(call.argument<List<String>>("addresses").orEmpty())
@@ -645,7 +670,8 @@ open class MainActivity : FlutterFragmentActivity() {
         contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER),
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.STARRED),
             null, null, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE LOCALIZED ASC"
         )?.use { cursor ->
             while (cursor.moveToNext()) {
@@ -658,7 +684,8 @@ open class MainActivity : FlutterFragmentActivity() {
                 val number = if (raw.startsWith("+")) "+$digits" else digits
                 val key = phoneKey(number)
                 if (key.length >= 7 && !entries.containsKey(key))
-                    entries[key] = mapOf("name" to (name.ifEmpty { number }), "number" to number)
+                    entries[key] = mapOf("name" to (name.ifEmpty { number }), "number" to number,
+                        "starred" to if (cursor.getInt(2) == 1) "1" else "")
             }
         }
         return entries.values.toList()

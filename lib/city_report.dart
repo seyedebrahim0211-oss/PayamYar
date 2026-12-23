@@ -128,18 +128,23 @@ class SavedCityReport {
   final String note;
   /// The report as it was sent; empty for reports filed before version 3.2.
   final String text;
+  /// The official sent a photo after the repair.
+  final bool after;
   const SavedCityReport({required this.code, required this.category, required this.date,
-    this.status = 'new', this.note = '', this.text = ''});
+    this.status = 'new', this.note = '', this.text = '', this.after = false});
 
+  /// Nothing more is expected. The repair photo often comes some time after "رفع شد".
+  bool get settled => status == 'rejected' || (status == 'done' &&
+      (after || DateTime.now().difference(date) > const Duration(days: 60)));
   bool get closed => status == 'done' || status == 'rejected';
   String get statusLabel => switch (status) {
     'review' => 'در حال بررسی', 'done' => 'رفع شد', 'rejected' => 'رد شد', _ => 'ثبت شد',
   };
-  SavedCityReport copyWith({required String status, required String note}) =>
-      SavedCityReport(code: code, category: category, date: date, status: status, note: note, text: text);
+  SavedCityReport copyWith({required String status, required String note, required bool after}) =>
+      SavedCityReport(code: code, category: category, date: date, status: status, note: note, text: text, after: after);
 
   String encode() => jsonEncode({'code': code, 'category': category,
-    'date': date.millisecondsSinceEpoch, 'status': status, 'note': note, 'text': text});
+    'date': date.millisecondsSinceEpoch, 'status': status, 'note': note, 'text': text, 'after': after});
   static SavedCityReport? decode(String raw) {
     try {
       final d = jsonDecode(raw) as Map<String, dynamic>;
@@ -147,7 +152,7 @@ class SavedCityReport {
       return SavedCityReport(code: d['code'].toString(), category: d['category'].toString(),
         date: DateTime.fromMillisecondsSinceEpoch((d['date'] as num).toInt()),
         status: d['status']?.toString() ?? 'new', note: d['note']?.toString() ?? '',
-        text: d['text']?.toString() ?? '');
+        text: d['text']?.toString() ?? '', after: d['after'] == true);
     } catch (_) {
       return null;
     }
@@ -262,11 +267,11 @@ class CityReportService {
   /// Reads the current status of every open report; keeps the last known one when offline.
   static Future<List<SavedCityReport>> refreshStatuses({http.Client? client}) async {
     final list = await saved();
-    if (list.every((r) => r.closed)) return list;
+    if (list.every((r) => r.settled)) return list;
     final c = client ?? http.Client();
     try {
       final fresh = await Future.wait([
-        for (final r in list) r.closed ? Future.value(r) : _status(r, c),
+        for (final r in list) r.settled ? Future.value(r) : _status(r, c),
       ]);
       // A report may have been filed while the statuses were loading.
       final updated = {for (final r in fresh) r.code: r};
@@ -289,9 +294,28 @@ class CityReportService {
       final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
       final status = data['status']?.toString() ?? '';
       if (!const {'new', 'review', 'done', 'rejected'}.contains(status)) return report;
-      return report.copyWith(status: status, note: data['note']?.toString() ?? '');
+      return report.copyWith(status: status, note: data['note']?.toString() ?? '',
+        after: data['after'] == true);
     } catch (_) {
       return report;
+    }
+  }
+
+  /// The photo taken after the repair, or null when it cannot be read now.
+  static Future<Uint8List?> afterPhoto(SavedCityReport report, {http.Client? client}) async {
+    final c = client ?? http.Client();
+    try {
+      final secret = await Vault.get(_secretName(report.code));
+      if (secret == null) return null;
+      final response = await c.get(base.resolve('reports/${report.code.substring(4)}/after'),
+        headers: {'X-PayamYar-Report': secret, 'Cache-Control': 'no-store'})
+        .timeout(const Duration(seconds: 30));
+      final bytes = response.bodyBytes;
+      return response.statusCode == 200 && isJpeg(bytes) && bytes.length <= 4 * 1024 * 1024 ? bytes : null;
+    } catch (_) {
+      return null;
+    } finally {
+      if (client == null) c.close();
     }
   }
 }

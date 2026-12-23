@@ -60,9 +60,19 @@ class AppLock extends ChangeNotifier {
       // Never disable a persisted lock when the device's Keystore key is lost.
       // Such a state needs explicit recovery, never automatic unrestricted access.
       locked = enabled;
+      if (!enabled) {
+        // Nothing to unlock: Keystore and biometric checks must not hold the first screen.
+        if (secureScreen) {
+          await _applySecure();
+        } else {
+          unawaited(_applySecure());
+        }
+        loaded = true;
+        notifyListeners();
+      }
       autoUnlock = p.getBool('autoUnlockPin') ?? true;
       final legacy = p.getInt('appPinLength');
-      pinLength = int.tryParse(await Vault.get('app_pin_length') ?? '') ?? legacy;
+      if (enabled) pinLength = int.tryParse(await Vault.get('app_pin_length') ?? '') ?? legacy;
       if (legacy != null) {
         if (enabled) await Vault.put('app_pin_length', legacy.toString());
         await p.remove('appPinLength');
@@ -72,7 +82,7 @@ class AppLock extends ChangeNotifier {
         try { biometricAvailable = await _channel.invokeMethod<bool>('biometricAvailable') == true; }
         catch (_) { biometricAvailable = false; }
       }
-      await _applySecure();
+      if (enabled) await _applySecure();
     } catch (_) {
       // A storage failure must not silently grant access to private SMS.
       enabled = true;

@@ -7,7 +7,7 @@ class BulkQueuePolicyTest {
     @Test fun successesContinueWithRadioPacingNotDeliveryWait() {
         repeat(3) {
             assertTrue(BulkQueuePolicy.isAccepted("accepted_by_radio"))
-            assertEquals(4_000L, BulkQueuePolicy.nextDelayMs("accepted_by_radio", 0))
+            assertEquals(1_000L, BulkQueuePolicy.nextDelayMs("accepted_by_radio", 0))
         }
         assertTrue(BulkQueuePolicy.isAccepted("delivered"))
         assertFalse(BulkQueuePolicy.isAccepted("pending"))
@@ -15,8 +15,8 @@ class BulkQueuePolicyTest {
 
     @Test fun networkFailureDoesNotRepeatItsRecipientAndSlowsLaterRecipients() {
         val delays = (1..6).map { BulkQueuePolicy.nextDelayMs("send_failed:no_service", it) }
-        assertEquals(listOf(20_000L, 40_000L, 80_000L,
-            160_000L, 300_000L, 300_000L), delays)
+        assertEquals(listOf(10_000L, 20_000L, 40_000L,
+            80_000L, 120_000L, 120_000L), delays)
         repeat(3) {
             assertTrue(BulkQueuePolicy.isSettled("send_failed:no_service"))
             assertFalse(BulkQueuePolicy.canAutomaticallyRetryAttempted("send_failed:no_service"))
@@ -29,8 +29,10 @@ class BulkQueuePolicyTest {
             assertFalse(BulkQueuePolicy.isAccepted("send_unconfirmed"))
             assertTrue(BulkQueuePolicy.isSettled("send_unconfirmed"))
             assertFalse(BulkQueuePolicy.canAutomaticallyRetryAttempted("send_unconfirmed"))
-            assertTrue(BulkQueuePolicy.nextDelayMs("send_unconfirmed", attempt + 1) >= 20_000L)
+            assertTrue(BulkQueuePolicy.nextDelayMs("send_unconfirmed", attempt + 1) >= 3_000L)
         }
+        // A phone that never reports must not turn 200 recipients into days.
+        assertEquals(15_000L, BulkQueuePolicy.nextDelayMs("send_unconfirmed", 200))
         assertEquals("queued", BulkQueuePolicy.afterTimeout("queued"))
         assertEquals("accepted_by_radio", BulkQueuePolicy.afterTimeout("accepted_by_radio"))
     }
@@ -39,7 +41,7 @@ class BulkQueuePolicyTest {
         repeat(3) {
             assertEquals("accepted_by_radio",
                 BulkQueuePolicy.sentStatus("pending", -1, 1, 1, 1, ""))
-            assertEquals(4_000L, BulkQueuePolicy.nextDelayMs("accepted_by_radio", 0))
+            assertEquals(1_000L, BulkQueuePolicy.nextDelayMs("accepted_by_radio", 0))
         }
     }
 
@@ -86,11 +88,42 @@ class BulkQueuePolicyTest {
         }
     }
 
-    @Test fun offlineGuardAndWindowLimitRemainConservative() {
+    @Test fun paceNeverReachesAndroidsThirtyPartsPerMinute() {
+        for (parts in listOf(1, 2, 3, 5, 8)) {
+            var now = 1_000_000L
+            val attempts = ArrayList<Long>()
+            repeat(60) {
+                attempts.add(now)
+                now = BulkQueuePolicy.nextAttemptAt("accepted_by_radio", 0, now, now, parts)
+            }
+            for (start in attempts) {
+                val sent = attempts.count { it >= start && it < start + 60_000L } * parts
+                // A message is never split, so at most one may straddle the edge of the minute.
+                assertTrue("$parts parts: $sent", sent <= BulkQueuePolicy.PARTS_PER_MINUTE + parts - 1)
+                assertTrue("$parts parts: $sent", sent < 32)
+            }
+        }
+    }
+
+    @Test fun twoHundredRecipientsTakeMinutesNotDays() {
+        assertTrue(BulkQueuePolicy.estimateMs(200, 1) <= 15 * 60_000L)
+        assertTrue(BulkQueuePolicy.estimateMs(200, 3) <= 30 * 60_000L)
+        // Even when no callback ever arrives.
+        val silent = 200 * (BulkQueuePolicy.ackTimeoutMs(1) + BulkQueuePolicy.nextDelayMs("send_unconfirmed", 200))
+        assertTrue(silent <= 3 * 60 * 60_000L)
+    }
+
+    @Test fun longMessagesGetMoreTimeForTheirCallbacks() {
+        assertEquals(30_000L, BulkQueuePolicy.ackTimeoutMs(1))
+        assertEquals(50_000L, BulkQueuePolicy.ackTimeoutMs(5))
+        assertEquals(90_000L, BulkQueuePolicy.ackTimeoutMs(200))
+        assertFalse(BulkQueuePolicy.gateExpired(1_000L, 41_000L, 5))
+        assertTrue(BulkQueuePolicy.gateExpired(1_000L, 51_000L, 5))
+    }
+
+    @Test fun offlineGuardRemainsConservative() {
         assertEquals(60_000L, BulkQueuePolicy.PREFLIGHT_RECHECK_MS)
-        assertEquals(12, BulkQueuePolicy.WINDOW_LIMIT)
-        assertEquals(60_000L, BulkQueuePolicy.WINDOW_MS)
-        assertEquals(45_000L, BulkQueuePolicy.ACK_TIMEOUT_MS)
+        assertEquals(30_000L, BulkQueuePolicy.ACK_TIMEOUT_MS)
         assertFalse(BulkQueuePolicy.canAutomaticallyRetryAttempted("delivery_failed"))
     }
 
@@ -120,6 +153,36 @@ class BulkQueuePolicyTest {
         assertEquals(BulkQueuePolicy.Recovery.ARM, plan(now + 60_000L, true, true))
         assertEquals(BulkQueuePolicy.Recovery.EXPIRE, plan(now - 60_000L, true, true))
         assertEquals(BulkQueuePolicy.Recovery.EXPIRE, plan(now + 3_000L, false, true))
+    }
+
+    @Test fun quietHoursEndAtTheSameMomentAllNight() {
+        val start = 22 * 60
+        val end = 8 * 60
+        val tenPm = 1_000_000L * 60_000L // any whole minute
+        val morning = tenPm + 10 * 60 * 60_000L
+        assertEquals(morning, BulkQueuePolicy.quietEnd(tenPm, start, start, end))
+        assertEquals(morning, BulkQueuePolicy.quietEnd(tenPm + 180 * 60_000L + 42_000L, 60, start, end))
+        assertEquals(0L, BulkQueuePolicy.quietEnd(morning, end, start, end))
+        assertEquals(0L, BulkQueuePolicy.quietEnd(tenPm - 60_000L, start - 1, start, end))
+        // A window inside one day, and an empty one.
+        assertEquals(tenPm + 60 * 60_000L, BulkQueuePolicy.quietEnd(tenPm, 13 * 60, 13 * 60, 14 * 60))
+        assertEquals(0L, BulkQueuePolicy.quietEnd(tenPm, 600, 600, 600))
+    }
+
+    @Test fun aScheduledBroadcastIsNotPartOfTheRunningOne() {
+        val now = 1_000_000_000L
+        assertTrue(BulkQueuePolicy.belongsToRun(now - 3_600_000L, now))
+        assertTrue(BulkQueuePolicy.belongsToRun(now + 10_000L, now))
+        assertFalse(BulkQueuePolicy.belongsToRun(now + 3_600_000L, now))
+    }
+
+    @Test fun onlyAScheduledBroadcastExpiresAndNeverBecauseOfOneNight() {
+        val now = 1_000_000_000L
+        val night = 14 * 60 * 60_000L
+        assertFalse(BulkQueuePolicy.scheduleExpired(true, now - night, now))
+        assertTrue(BulkQueuePolicy.scheduleExpired(true, now - 25 * 60 * 60_000L, now))
+        // The old, slow queue of an earlier version must still be finished.
+        assertFalse(BulkQueuePolicy.scheduleExpired(false, now - 3 * 24 * 60 * 60_000L, now))
     }
 
     @Test fun missingRadioCallbackSettlesAfterTwoMinutes() {
