@@ -677,6 +677,28 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     final filed = _filed();
     return Scaffold(
       appBar: AppBar(
+        actions: [
+          IconButton(
+            tooltip: 'کارتابل من • همکاران ۱۳۷',
+            icon: const Icon(Icons.assignment_ind_outlined),
+            onPressed: () async {
+              final link = Uri.https('honarmardomi.ir', '/', {'desk137': '1'});
+              try {
+                if (await launchUrl(link, mode: LaunchMode.externalApplication)) return;
+              } on PlatformException {
+                // A browser might not be installed on a managed device.
+              }
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: const Text('مرورگر باز نشد. لینک کارتابل را کپی کنید.'),
+                  action: SnackBarAction(label: 'کپی', onPressed: () {
+                    unawaited(Clipboard.setData(ClipboardData(text: link.toString())));
+                  }),
+                ));
+              }
+            },
+          ),
+        ],
         toolbarHeight: 72,
         titleSpacing: 0,
         foregroundColor: Colors.white,
