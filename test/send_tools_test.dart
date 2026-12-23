@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:payamyar/app_settings.dart';
 import 'package:payamyar/app_store.dart';
 import 'package:payamyar/battery_guide.dart';
 import 'package:payamyar/device_report.dart';

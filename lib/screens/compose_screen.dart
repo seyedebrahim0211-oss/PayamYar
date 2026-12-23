@@ -356,13 +356,14 @@ class _ComposeScreenState extends State<ComposeScreen> {
   /// otherwise the chosen time, null meaning "now".
   Future<(bool, DateTime?)> _confirmBulk(List<String> targets, String text, int? sim) async {
     DateTime? at;
-    while (mounted) {
+    while (true) {
       final plan = SendPlan.of(text, targets.length, store.settings);
       final quiet = SendPlan.quietUntil(at ?? DateTime.now(), store.settings);
       final simName = store.sims.where((s) => s['id'] == sim).map((s) => s['label']).firstOrNull ?? 'انتخاب‌شده';
       final undoNote = store.settings?.sendDelayEnabled == false
           ? 'ارسال فوری است و امکان لغو بعد از ثبت محدود است.'
           : 'مهلت لغو ${Jalali.digits(store.settings?.sendDelaySeconds ?? 5)} ثانیه است.';
+      if (!mounted) return (false, null);
       final answer = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
         title: Text(at != null ? 'تأیید ارسال زمان‌بندی‌شده'
             : groupMode ? 'تأیید ارسال به گروه' : 'تأیید ارسال جداگانه'),
@@ -396,7 +397,6 @@ class _ComposeScreenState extends State<ComposeScreen> {
       if (answer != 'plan' || !mounted) return (false, null);
       at = await _pickSendTime() ?? at;
     }
-    return (false, null);
   }
 
   /// Replaces the text and leaves a valid cursor at its end. Assigning `body.text` drops the

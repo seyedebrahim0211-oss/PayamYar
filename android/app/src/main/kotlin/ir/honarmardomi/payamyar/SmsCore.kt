@@ -330,7 +330,9 @@ object SmsCore {
         val now = System.currentTimeMillis()
         // Tapping "continue" at night is an explicit choice: it lifts the quiet hours until morning.
         check(p.edit().remove("bulk.userPaused").remove("bulk.reason").remove("bulk.holdUntil")
-            .putLong("bulk.quietSkip", quietEnd(c, now)).commit())
+            .putLong("bulk.quietSkip", quietEnd(c, now))
+            // ... and a planned broadcast that was paused for days is still wanted.
+            .putLong("bulk.lateOkAt", now).commit())
         val earliest = groupDues(p).minOrNull()
         if (earliest == null) { syncService(c.applicationContext); return false }
         if (p.getString("bulk.active", null) == null) {
@@ -531,7 +533,8 @@ object SmsCore {
             return
         }
         val stored = runCatching { JSONObject(SecureVault.decryptQueue(raw)) }.getOrNull()
-        if (stored != null && BulkQueuePolicy.scheduleExpired(
+        if (stored != null && now - p.getLong("bulk.lateOkAt", 0L) > BulkQueuePolicy.SCHEDULE_LATE_LIMIT_MS &&
+            BulkQueuePolicy.scheduleExpired(
                 stored.optBoolean("scheduled"), stored.optLong("due"), now)) {
             expireScheduled(c, rows.map { it.key.removePrefix("group:") }, now)
             return
@@ -651,7 +654,7 @@ object SmsCore {
         return true
     }
     /** Removes bookkeeping of finished sends so the preferences file does not grow forever. */
-    @Synchronized fun prune(c: Context, keep: Int = 300) {
+    @Synchronized fun prune(c: Context, keep: Int = 600) {
         val p = prefs(c)
         val all = p.all
         val now = System.currentTimeMillis()
