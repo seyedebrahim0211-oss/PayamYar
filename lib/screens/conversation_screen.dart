@@ -300,9 +300,13 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     );
   }
 
+  /// Keeps a valid cursor; assigning `input.text` resets the selection to -1.
+  void _setInput(String text) => input.value = TextEditingValue(
+    text: text, selection: TextSelection.collapsed(offset: text.length));
+
   Future<void> _templates() async {
     final text = await showTemplatesSheet(context, store, currentText: input.text);
-    if (text != null) input.text = text;
+    if (text != null) _setInput(text);
   }
 
   Future<void> _emojiPicker() async {
@@ -339,7 +343,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       return;
     }
     final text = await showPolishSheet(context, input.text);
-    if (text != null) input.text = text;
+    if (text != null) _setInput(text);
   }
 
   Future<void> _mute() async {
@@ -408,7 +412,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             subtitle: const Text('ارسال خودکار انجام نمی‌شود تا پیام تکراری به گیرنده نرسد.'),
             onTap: () {
               Navigator.pop(ctx);
-              input.text = m.body;
+              _setInput(m.body);
               focus.requestFocus();
               store.onNotice?.call('متن برای ارسال مجدد آماده شد؛ پیش از ارسال، شبکه و سابقه پیام را بررسی کنید.');
             },

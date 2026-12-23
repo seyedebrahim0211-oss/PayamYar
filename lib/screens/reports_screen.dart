@@ -6,13 +6,16 @@ import '../app_store.dart';
 import '../contacts/contacts_data.dart' show ContactsBridge;
 import '../csv_util.dart';
 import '../finance_logic.dart';
+import '../group_send_report.dart';
 import '../jalali.dart';
 import '../message_logic.dart';
 import '../message_search.dart';
 import '../report_logic.dart';
 import '../sms_bridge.dart';
 import 'birthdays_screen.dart';
+import 'failed_messages_screen.dart';
 import 'finance_tools.dart';
+import 'group_conversation_screen.dart';
 import 'widgets.dart';
 
 const _green = Color(0xFF2E9E6A);
@@ -36,7 +39,7 @@ class ReportsScreen extends StatefulWidget {
 }
 
 class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserver {
-  late final _changes = Listenable.merge([store, widget.settings]);
+  late final _changes = Listenable.merge([store, widget.settings, store.smsGroups]);
   ReportPeriod period = ReportPeriod.month;
   bool revealFinancialAmounts = false;
   // Financial grouping is immutable for a report revision; do not re-sort banks
@@ -77,10 +80,29 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     _bankCacheRevision = report.revision;
   }
 
+  int _groupRevision = -1;
+  bool _groupsDirty = true;
+  List<GroupSendSummary> _groupSends = const [];
+  void _markGroups() => _groupsDirty = true;
+
+  /// Matching rows to broadcasts is repeated only when messages or groups changed.
+  List<GroupSendSummary> _groupReport() {
+    if (_groupsDirty || _groupRevision != store.revision) {
+      _groupsDirty = false;
+      _groupRevision = store.revision;
+      _groupSends = GroupSendSummary.build(store.smsGroups.groups, store.smsGroups.batches, store.messages);
+    }
+    return _groupSends;
+  }
+
+  void _openFailed() => Navigator.of(context).push(MaterialPageRoute<void>(
+    builder: (_) => FailedMessagesScreen(store: store)));
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    store.smsGroups.addListener(_markGroups);
     _loadChoices();
   }
 
@@ -93,6 +115,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
 
   @override
   void dispose() {
+    store.smsGroups.removeListener(_markGroups);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -186,6 +209,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
         final banks = _bankOrder;
         final counted = data.countedBalances(_choices).toList();
         final countedKeys = {for (final b in counted) b.key};
+        final groupSends = _groupReport();
         return Scaffold(
           appBar: AppBar(
             title: const Text('گزارش‌ها'),
@@ -245,7 +269,14 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
             ),
             const SizedBox(height: 12),
             if (p == null)
-              const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()))
+              Padding(padding: const EdgeInsets.all(30), child: Center(child: !store.reportFailed
+                ? const CircularProgressIndicator()
+                : Column(children: [
+                    const Text('محاسبهٔ گزارش انجام نشد.'),
+                    const SizedBox(height: 8),
+                    FilledButton.tonalIcon(onPressed: store.retryReport,
+                      icon: const Icon(Icons.refresh_rounded), label: const Text('تلاش دوباره')),
+                  ])))
             else ...[
               // ── KPIs with comparison to the previous period ──
               // A fixed aspect ratio clipped the KPI text at large font sizes; the
@@ -271,16 +302,19 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                 ],
               ),
               const SizedBox(height: 6),
-              if (p.awaiting > 0 || p.failed > 0 || p.deliveryFailed > 0) ...[
+              if (p.awaiting > 0 || p.unconfirmed > 0 || p.failed > 0 || p.deliveryFailed > 0) ...[
                 Row(children: [
                   Expanded(child: _MiniStat(icon: Icons.hourglass_top_rounded,
                     label: 'در انتظار', value: p.awaiting, color: scheme.tertiary)),
                   const SizedBox(width: 8),
+                  Expanded(child: _MiniStat(icon: Icons.help_outline_rounded,
+                    label: 'بی‌پاسخ', value: p.unconfirmed, color: scheme.tertiary)),
+                  const SizedBox(width: 8),
                   Expanded(child: _MiniStat(icon: Icons.error_outline_rounded,
-                    label: 'ارسال ناموفق', value: p.failed, color: scheme.error)),
+                    label: 'ارسال ناموفق', value: p.failed, color: scheme.error, onTap: _openFailed)),
                   const SizedBox(width: 8),
                   Expanded(child: _MiniStat(icon: Icons.mark_email_unread_outlined,
-                    label: 'تحویل ناموفق', value: p.deliveryFailed, color: scheme.error)),
+                    label: 'تحویل ناموفق', value: p.deliveryFailed, color: scheme.error, onTap: _openFailed)),
                 ]),
                 const SizedBox(height: 6),
               ],
@@ -288,6 +322,20 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                   '${Jalali.digits(p.people)} مخاطب فعال',
                   textAlign: TextAlign.center, style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant)),
               const SizedBox(height: 12),
+              // ── group broadcasts ──
+              if (groupSends.isNotEmpty) ...[
+                _Section(
+                  title: 'ارسال‌های گروهی',
+                  icon: Icons.groups_rounded,
+                  subtitle: 'نتیجهٔ واقعی هر ارسال از پیامک‌های همین گوشی؛ برای جزئیات هر نفر لمس کنید.',
+                  child: Column(children: [
+                    for (final g in groupSends)
+                      _GroupSendRow(summary: g, onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                        builder: (_) => GroupConversationScreen(store: store, group: g.group)))),
+                  ]),
+                ),
+                const SizedBox(height: 12),
+              ],
               // ── smart analysis ──
               _InsightsCard(insights: buildInsights(p, period, nameOf: store.displayName, money: _money)),
               const SizedBox(height: 12),
@@ -335,7 +383,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
                     if (p.transactions.isNotEmpty)
                       TextButton.icon(
                         onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                          builder: (_) => _TransactionSearch(transactions: p.transactions),
+                          builder: (_) => _TransactionSearch(transactions: p.transactions, reveal: revealFinancialAmounts),
                         )),
                         icon: const Icon(Icons.search_rounded),
                         label: Text('جست‌وجو در ${Jalali.digits(p.transactions.length)} تراکنش'),
@@ -514,13 +562,34 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
 
 class _TransactionSearch extends StatefulWidget {
   final List<FinanceEntry> transactions;
-  const _TransactionSearch({required this.transactions});
+  /// The user's choice on the reports page.
+  final bool reveal;
+  const _TransactionSearch({required this.transactions, required this.reveal});
 
   @override
   State<_TransactionSearch> createState() => _TransactionSearchState();
 }
 
-class _TransactionSearchState extends State<_TransactionSearch> {
+class _TransactionSearchState extends State<_TransactionSearch> with WidgetsBindingObserver {
+  late bool _reveal = widget.reveal;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && _reveal && mounted) setState(() => _reveal = false);
+  }
+
   late final _index = [
     for (final entry in widget.transactions)
       (entry, MessageSearch.normalize(
@@ -539,7 +608,11 @@ class _TransactionSearchState extends State<_TransactionSearch> {
             (terms.isEmpty || MessageSearch.containsTerms(text, terms))) entry,
     ];
     return Scaffold(
-      appBar: AppBar(title: const Text('جست‌وجوی تراکنش‌ها')),
+      appBar: AppBar(title: const Text('جست‌وجوی تراکنش‌ها'), actions: [
+        IconButton(tooltip: _reveal ? 'پنهان کردن مبالغ' : 'نمایش مبالغ',
+          icon: Icon(_reveal ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+          onPressed: () => setState(() => _reveal = !_reveal)),
+      ]),
       body: SafeArea(child: Column(children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -567,7 +640,8 @@ class _TransactionSearchState extends State<_TransactionSearch> {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 itemCount: rows.length,
                 itemBuilder: (_, index) => _TransactionTile(
-                  entry: rows[index], amount: '••••••',
+                  entry: rows[index],
+                  amount: _reveal ? Jalali.digits(FinanceLogic.formatTomans(rows[index].amountTomans)) : '••••••',
                 ),
               )),
       ])),
@@ -867,20 +941,58 @@ class _MiniStat extends StatelessWidget {
   final String label;
   final int value;
   final Color color;
-  const _MiniStat({required this.icon, required this.label, required this.value, required this.color});
+  final VoidCallback? onTap;
+  const _MiniStat({required this.icon, required this.label, required this.value, required this.color, this.onTap});
 
   @override
   Widget build(BuildContext context) => Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(onTap: value > 0 ? onTap : null, child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
           child: Column(children: [
             Icon(icon, color: color),
             const SizedBox(height: 4),
             Text(Jalali.digits(value), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-            Text(label, style: const TextStyle(fontSize: 11.5)),
+            FittedBox(fit: BoxFit.scaleDown, child: Text(label, style: const TextStyle(fontSize: 11.5))),
           ]),
-        ),
+        )),
       );
+}
+
+class _GroupSendRow extends StatelessWidget {
+  final GroupSendSummary summary;
+  final VoidCallback onTap;
+  const _GroupSendRow({required this.summary, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final s = summary;
+    Widget part(int n, Color color) => n == 0 ? const SizedBox.shrink()
+        : Expanded(flex: n, child: ColoredBox(color: color, child: const SizedBox(height: 7)));
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text(s.group.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700))),
+            Text(Jalali.short(s.date), style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+          ]),
+          const SizedBox(height: 6),
+          ClipRRect(borderRadius: BorderRadius.circular(4), child: Row(children: [
+            part(s.sent, _green), part(s.failed, scheme.error), part(s.unknown, scheme.outline),
+          ])),
+          const SizedBox(height: 5),
+          Text('${Jalali.digits(s.sent)} از ${Jalali.digits(s.total)} ارسال شد'
+              '${s.failed > 0 ? ' • ${Jalali.digits(s.failed)} ناموفق' : ''}'
+              '${s.unknown > 0 ? ' • ${Jalali.digits(s.unknown)} در صف یا نامشخص' : ''}',
+            style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant)),
+        ]),
+      ),
+    );
+  }
 }
 
 class _RankRow extends StatelessWidget {

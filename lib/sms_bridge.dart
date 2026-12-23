@@ -156,6 +156,7 @@ class SmsBridge {
       return <String, String>{
         'name': map['name']?.toString() ?? '',
         'number': map['number']?.toString() ?? '',
+        if (map['starred'] == '1') 'starred': '1',
       };
     }).toList(growable: false);
   }
@@ -217,6 +218,18 @@ class SmsBridge {
     if (!supported) return {'paused': false, 'queued': 0, 'waiting': false};
     return await _channel.invokeMapMethod<String, dynamic>('bulkSmsState') ?? {};
   }
+  /// One id per recipient, in the same order; an empty id means the number was refused.
+  static Future<List<String>> queueBatch(List<String> to, String body, int sim,
+      {Duration delay = const Duration(seconds: 5), DateTime? groupTime}) async =>
+    await _channel.invokeListMethod<String>('queueSmsBatch', {
+      'to': to.map(normalizeNumber).toList(), 'body': body, 'subscriptionId': sim,
+      'delayMs': delay.inMilliseconds, 'groupTime': groupTime?.millisecondsSinceEpoch,
+    }) ?? const [];
+  static Future<bool> pauseBulk() async =>
+    supported && (await _channel.invokeMethod<bool>('pauseBulkSms') ?? false);
+  /// Cancels recipients that were never attempted (all, or only [ids]); returns the cancelled ids.
+  static Future<Set<String>> cancelBulk([List<String>? ids]) async => !supported ? const {} :
+    (await _channel.invokeListMethod<String>('cancelBulkSms', {'ids': ids}) ?? const []).toSet();
   static Future<bool> resumeBulk() async =>
     supported && (await _channel.invokeMethod<bool>('resumeBulkSms') ?? false);
 

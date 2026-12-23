@@ -1,4 +1,5 @@
 import '../message_search.dart';
+import '../persian_sort.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -43,7 +44,7 @@ class ContactStore extends ChangeNotifier {
 
   Future<void> load({bool ask = false}) async {
     if (!ContactsBridge.supported) {
-      contacts = _sample;
+      contacts = PersianSort.sorted(_sample, (c) => c.name);
       canRead = true;
       notifyListeners();
       return;
@@ -68,7 +69,7 @@ class ContactStore extends ChangeNotifier {
           final raw = jsonDecode(prefs.getString(_birthdayKey) ?? '{}');
           if (raw is Map) saved = raw.cast<String, dynamic>();
         } catch (_) {}
-        contacts = saved.isEmpty ? native : [
+        final all = saved.isEmpty ? native : [
           for (final c in native)
             c.withBirthdayOverride(
               saved[c.key] is List && (saved[c.key] as List).length == 2
@@ -76,6 +77,7 @@ class ContactStore extends ChangeNotifier {
                 : null,
             ),
         ];
+        contacts = PersianSort.sorted(all, (c) => c.name);
         _photos.clear();
       } else {
         contacts = [];

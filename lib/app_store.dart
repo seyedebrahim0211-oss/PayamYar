@@ -26,8 +26,10 @@ class PendingSend {
   final bool scheduled;
   /// Length of the undo window, used to draw the countdown ring.
   final Duration window;
+  /// Part of a broadcast: progress is shown once for the whole queue, not per recipient.
+  final bool bulk;
   PendingSend(this.id, this.to, this.body, this.deadline,
-      {this.scheduled = false, this.window = const Duration(seconds: 5)});
+      {this.scheduled = false, this.bulk = false, this.window = const Duration(seconds: 5)});
 }
 
 /// Per-conversation values computed once while messages are grouped, so list rows are cheap to draw.
@@ -174,7 +176,9 @@ class AppStore extends ChangeNotifier {
   Future<void> init() async {
     unawaited(ChatPersonalizations.instance.load());
     final p = await SharedPreferences.getInstance();
-    final localLists = Future.wait([smsGroups.load(), folders.load()]);
+    // Groups and folders appear when ready; the inbox never waits for them.
+    final localLists = Future.wait([smsGroups.load(), folders.load()])
+        .then((_) { if (!_disposed) notifyListeners(); }, onError: (_) {});
     onboarded = p.getBool('onboarded') ?? false;
     selectedSim = p.getInt('selected_send_sim') ?? -1;
     archived.addAll(p.getStringList('archived') ?? []);
@@ -188,17 +192,20 @@ class AppStore extends ChangeNotifier {
     templates = p.getStringList('templates_user') ?? [];
     if (android) {
       SmsBridge.listen(_onNativeEvent);
-      await checkPermissions();
+      await checkPermissions(special: false);
       if (permissions.isDefault && permissions.canRead) unawaited(loadAll());
-      await localLists;
       initialized = true;
       notifyListeners();
+      unawaited(_loadSpecialAccess());
       try {
         final queued = await SmsBridge.pending();
+        final known = {for (final p in pendingSends) p.id};
         for (final item in queued) {
+          if (known.contains(item['id'])) continue; // Sent while this list was being read.
           final due = DateTime.fromMillisecondsSinceEpoch((item['due'] as num).toInt());
           final pending = PendingSend(item['id'] as String, item['to'] as String,
-              item['body'] as String, due, scheduled: item['scheduled'] == true);
+              item['body'] as String, due, scheduled: item['scheduled'] == true,
+              bulk: item['bulk'] == true);
           pendingSends.add(pending);
         }
         _scheduleSendPoll();
@@ -237,19 +244,38 @@ class AppStore extends ChangeNotifier {
       case 'composeIntent':
         onComposeIntent?.call();
       default:
-        _debounce?.cancel();
-        _debounce = Timer(const Duration(milliseconds: 350), refresh);
+        _refreshSoon();
     }
+  }
+
+  /// Every recipient of a broadcast changes the SMS database several times. Re-reading the
+  /// inbox for each change made the whole app lag, so it is refreshed at most every 3 seconds.
+  void _refreshSoon() {
+    if (pendingSends.where((p) => p.bulk).length > 3) {
+      if (_debounce?.isActive ?? false) return;
+      _debounce = Timer(const Duration(seconds: 3), refresh);
+      return;
+    }
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 350), refresh);
   }
 
   // ───────────── permissions ─────────────
 
-  Future<void> checkPermissions() async {
+  Future<void> _loadSpecialAccess() async {
+    try {
+      access = await SmsBridge.specialAccess();
+      if (!_disposed) notifyListeners();
+    } catch (_) { /* Optional switches; checked again on resume. */ }
+  }
+
+  Future<void> checkPermissions({bool special = true}) async {
     if (!android) return;
     try {
-      available = await SmsBridge.available();
+      final (canSms, state) = await (SmsBridge.available(), SmsBridge.status()).wait;
+      available = canSms;
       final hadContacts = permissions.contacts;
-      permissions = await SmsBridge.status();
+      permissions = state;
       if (permissions.phone && permissions.isDefault) unawaited(refreshSims());
       if (!permissions.contacts) {
         if (hadContacts) _contactEpoch++;
@@ -270,7 +296,7 @@ class AppStore extends ChangeNotifier {
         _report = null;
         _reset();
       }
-      access = await SmsBridge.specialAccess();
+      if (special) access = await SmsBridge.specialAccess();
     } catch (_) {
       error = 'وضعیت دسترسی‌ها خوانده نشد.';
     }
@@ -441,7 +467,8 @@ class AppStore extends ChangeNotifier {
     } finally {
       if (generation == _generation) {
         loadingAll = false;
-        if (error == null && messages.isNotEmpty) _scheduleReport();
+        // Copying the whole inbox to the report isolate would stutter the first scrolls.
+        if (error == null && messages.isNotEmpty) _scheduleReport(const Duration(seconds: 4));
         notifyListeners();
       }
     }
@@ -661,16 +688,33 @@ class AppStore extends ChangeNotifier {
   /// Returns the previous result (or an empty one) while a new one is being built.
   ReportData get report {
     final cached = _report;
-    if (cached == null || cached.revision != _reportRevision) _scheduleReport();
+    if (!reportFailed && (cached == null || cached.revision != _reportRevision)) _scheduleReport();
     return cached ?? ReportData(-1, ReportResult.empty, const []);
   }
 
   /// True until the first report for the current messages is ready.
   bool get reportPending => _report == null || _report!.revision != _reportRevision;
 
-  void _scheduleReport() {
-    if (_reportRunning || (_reportTimer?.isActive ?? false)) return;
-    _reportTimer = Timer(Duration(milliseconds: loadingAll ? 250 : 0), _runReport);
+  DateTime? _reportDue;
+
+  void _scheduleReport([Duration? delay]) {
+    if (_reportRunning || _disposed) return;
+    final wait = delay ?? Duration(milliseconds: loadingAll ? 250 : 0);
+    final due = DateTime.now().add(wait);
+    // An opened report page overrides a relaxed background schedule.
+    if ((_reportTimer?.isActive ?? false) && !due.isBefore(_reportDue!)) return;
+    _reportTimer?.cancel();
+    _reportDue = due;
+    _reportTimer = Timer(wait, _runReport);
+  }
+
+  /// Set when the last calculation failed, so the page offers a retry instead of a spinner.
+  bool reportFailed = false;
+
+  void retryReport() {
+    reportFailed = false;
+    _scheduleReport();
+    notifyListeners();
   }
 
   Future<void> _runReport() async {
@@ -679,18 +723,20 @@ class AppStore extends ChangeNotifier {
     final snapshot = messages;
     try {
       final result = await compute(buildReport, snapshot);
+      reportFailed = false;
       final top = conversations.toList()..sort((a, b) => b.count.compareTo(a.count));
       if (_reportRevision == rev) _report = ReportData(rev, result, top.take(5).toList());
       if (android && !loadingAll && _reportRevision == rev) unawaited(_financeAlerts(result));
     } catch (_) {
       // A failed report must never break the inbox; the next change retries.
+      reportFailed = _reportRevision == rev;
     } finally {
       _reportRunning = false;
       // A newer SMS page may arrive while the isolate is computing. Never
       // leave reports stuck with a stale snapshot until the user opens them.
       if (_reportRevision != rev) _scheduleReport();
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> _financeAlerts(ReportResult result) async {
@@ -935,6 +981,67 @@ class AppStore extends ChangeNotifier {
     }
   }
 
+  /// Queues one text for many recipients in a single native call, so 200 numbers are stored
+  /// in about a second. Returns the accepted sends by number; on failure the reason is shown.
+  Future<Map<String, PendingSend>> sendBulk(List<String> targets, String body,
+      {required int? sim, required DateTime at, bool exactBody = false, bool stampTime = true}) async {
+    final text = exactBody ? body : settings?.withSignature(body) ?? body.trim();
+    if (text.isEmpty || targets.isEmpty) return const {};
+    if (!android) {
+      messages = [
+        for (final (i, to) in targets.indexed)
+          MessageRecord(sender: to, body: text, date: at, outgoing: true, type: 2,
+            id: at.millisecondsSinceEpoch + i),
+        ...messages,
+      ];
+      _rebuild();
+      notifyListeners();
+      return const {};
+    }
+    final problem = sendPermissionError;
+    if (problem != null || sim == null || sim < 0) {
+      onNotice?.call(problem ?? 'برای ارسال گروهی، سیم‌کارت فعال را انتخاب کنید.');
+      return const {};
+    }
+    final accepted = <String, PendingSend>{};
+    try {
+      final delay = settings?.sendDelay ?? const Duration(seconds: 5);
+      for (var i = 0; i < targets.length; i += 500) {
+        final part = targets.skip(i).take(500).toList();
+        final ids = await SmsBridge.queueBatch(part, text, sim, delay: delay, groupTime: stampTime ? at : null);
+        final deadline = DateTime.now().add(delay);
+        for (var n = 0; n < part.length && n < ids.length; n++) {
+          if (ids[n].isEmpty) continue;
+          accepted[part[n]] = PendingSend(ids[n], part[n], text, deadline, window: delay, bulk: true);
+        }
+      }
+    } on PlatformException catch (e) {
+      onNotice?.call(e.message ?? 'ارسال ممکن نشد؛ متن پیام حفظ شد.');
+    } catch (_) {
+      onNotice?.call('ارسال ممکن نشد؛ متن پیام حفظ شد.');
+    }
+    pendingSends.addAll(accepted.values);
+    notifyListeners();
+    _scheduleSendPoll();
+    return accepted;
+  }
+
+  /// Cancels every recipient of a broadcast that was not attempted yet, in one step.
+  Future<List<PendingSend>> undoBulk(Iterable<PendingSend> list) async {
+    final Set<String> ids;
+    try {
+      ids = await SmsBridge.cancelBulk([for (final p in list) p.id]);
+    } catch (_) {
+      onNotice?.call('لغو ارسال انجام نشد؛ دوباره تلاش کنید.');
+      return const [];
+    }
+    final cancelled = [for (final p in list) if (ids.contains(p.id)) p];
+    pendingSends.removeWhere((p) => ids.contains(p.id));
+    notifyListeners();
+    onNotice?.call(cancelled.isEmpty ? 'مهلت لغو تمام شده است.' : 'ارسال ${cancelled.length} پیام لغو شد.');
+    return cancelled;
+  }
+
   Future<bool> undo(PendingSend p) async {
     // A native error must not escape: callers would be left stuck in "sending".
     bool ok;
@@ -998,6 +1105,7 @@ class AppStore extends ChangeNotifier {
           }
           if (state == null || !pendingSends.remove(pending)) continue;
           changed = true;
+          if (pending.bulk) continue; // Shown by the queue card and one summary notification.
           if (state.startsWith('send_failed')) {
             onNotice?.call('ارسال به ${pending.to} انجام نشد: ${state.split(':').skip(1).join(':')}');
           } else if (state == 'delivery_failed') {
@@ -1011,8 +1119,7 @@ class AppStore extends ChangeNotifier {
       _polling = false;
       if (!_closed && changed) {
         notifyListeners();
-        _debounce?.cancel();
-        _debounce = Timer(const Duration(milliseconds: 350), refresh);
+        _refreshSoon();
       }
       _scheduleSendPoll();
     }

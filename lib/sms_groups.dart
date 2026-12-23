@@ -59,6 +59,7 @@ class SmsGroupStore extends ChangeNotifier {
   final List<SmsGroupBatch> _batches = [];
   List<SmsGroupBatch> batchesFor(String groupId) => List.unmodifiable(
     _batches.where((batch) => batch.groupId == groupId));
+  List<SmsGroupBatch> get batches => List.unmodifiable(_batches);
   List<SmsGroup> get groups => List.unmodifiable(_groups);
   static String normalize(String address) => ConversationLogic.normalize(address);
   static List<String> uniqueRecipients(Iterable<String> values) =>
@@ -88,8 +89,9 @@ class SmsGroupStore extends ChangeNotifier {
 
   /// Record only numbers accepted into Android's queue, not all selected recipients.
   /// Message body is encrypted and never written to SharedPreferences or group JSON.
-  Future<void> recordBatch(String groupId, String body, Map<String, DateTime> accepted, {bool exactTime = false}) async {
-    if (accepted.isEmpty || body.trim().isEmpty) return;
+  /// Returns the id of the logged batch, or null when there was nothing to log.
+  Future<String?> recordBatch(String groupId, String body, Map<String, DateTime> accepted, {bool exactTime = false}) async {
+    if (accepted.isEmpty || body.trim().isEmpty) return null;
     final id = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
     final batch = SmsGroupBatch(id, groupId, {
       for (final entry in accepted.entries)
@@ -103,13 +105,18 @@ class SmsGroupStore extends ChangeNotifier {
     await p.setStringList(batchKey, _batches.map((e) => jsonEncode(e.toJson())).toList());
     for (final expired in old) { await Vault.remove(expired.vaultKey); }
     notifyListeners();
+    return id;
   }
 
-  Future<void> removeRecipientFromBatch(String id, String recipient) async {
+  Future<void> removeRecipientFromBatch(String id, String recipient) =>
+      removeRecipientsFromBatch(id, [recipient]);
+
+  Future<void> removeRecipientsFromBatch(String id, Iterable<String> recipients) async {
     final index = _batches.indexWhere((batch) => batch.id == id);
     if (index < 0) return;
     final batch = _batches[index];
-    final remaining = Map.of(batch.acceptedAt)..remove(normalize(recipient));
+    final gone = recipients.map(normalize).toSet();
+    final remaining = Map.of(batch.acceptedAt)..removeWhere((number, _) => gone.contains(number));
     if (remaining.isEmpty) {
       _batches.removeAt(index);
     } else {
@@ -165,6 +172,38 @@ class SmsGroupStore extends ChangeNotifier {
       recipient: recipient, body: originalBody, messageDate: originalDate);
     if (original == null) return;
     await recordBatch(original.groupId, newBody, {recipient: queuedAt}, exactTime: true);
+  }
+
+  /// Logs a bulk retry as ONE batch per group. A batch per recipient pushed the real history
+  /// out, because only the newest 80 batches are kept.
+  Future<void> recordRetries({
+    required String body,
+    required Map<String, DateTime> originals,
+    required DateTime queuedAt,
+  }) async {
+    final byGroup = <String, Map<String, DateTime>>{};
+    final texts = <String, String?>{};
+    for (final entry in originals.entries) {
+      final phone = normalize(entry.key);
+      SmsGroupBatch? best;
+      var bestGap = const Duration(minutes: 11).inMilliseconds;
+      for (final batch in _batches.toList()) { // A copy: the list may change while waiting.
+        final at = batch.acceptedAt[phone];
+        if (at == null) continue;
+        final gap = (entry.value.millisecondsSinceEpoch - at).abs();
+        if (gap >= bestGap) continue;
+        if (!texts.containsKey(batch.id)) {
+          try { texts[batch.id] = await batchBody(batch); } catch (_) { texts[batch.id] = null; }
+        }
+        if (texts[batch.id]?.trim() != body.trim()) continue;
+        best = batch;
+        bestGap = gap;
+      }
+      if (best != null) (byGroup[best.groupId] ??= {})[entry.key] = queuedAt;
+    }
+    for (final entry in byGroup.entries) {
+      await recordBatch(entry.key, body, entry.value, exactTime: true);
+    }
   }
 
   /// After deleting the real failed provider row, remove its group-history

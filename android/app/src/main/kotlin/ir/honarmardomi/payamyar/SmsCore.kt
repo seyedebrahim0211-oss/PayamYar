@@ -126,12 +126,74 @@ object SmsCore {
         return selected
     }
 
+    private val numberNoise = Regex("[\\s\\u00A0\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF()-]")
+    private val validNumber = Regex("^\\+?[0-9]{3,15}$")
+    private fun cleanNumber(address: String): String? =
+        address.map { it.digitToIntOrNull()?.digitToChar() ?: it }.joinToString("")
+            .replace(numberNoise, "").takeIf { validNumber.matches(it) }
+
+    private fun groupDues(p: SharedPreferences): List<Long> =
+        p.all.entries.filter { it.key.startsWith("group:") && it.value is Long }.map { it.value as Long }
+
+    /** A new run starts its own counters; results of an earlier run are not mixed in. */
+    private fun beginRunIfIdle(p: SharedPreferences) {
+        val all = p.all
+        if (all["bulk.active"] != null || all.keys.any { it.startsWith("group:") }) return
+        val edit = p.edit().putInt("bulk.issuesTotal", 0).putInt("bulk.accepted", 0)
+            .putInt("bulk.unconfirmed", 0).putInt("bulk.issueStreak", 0)
+            .remove("bulk.lastOutcome").remove("bulk.reason").remove("bulk.userPaused")
+            // An error pause of the previous run must not delay this one; the pace still holds.
+            .putLong("bulk.nextAt", minOf(p.getLong("bulk.nextAt", 0L), p.getLong("bulk.lastAttemptAt", 0L) +
+                p.getInt("bulk.parts", 1) * BulkQueuePolicy.PART_INTERVAL_MS))
+        all.keys.filter { it.startsWith("uc:") }.forEach { edit.remove(it) }
+        check(edit.commit())
+    }
+
+    /**
+     * Stores a whole broadcast in ONE disk write. Queueing recipients one at a time rewrote
+     * the queue file and rescanned every record for each number. Returns one id per address,
+     * or an empty string for an invalid number.
+     */
+    fun queueBatch(c: Context, addresses: List<String>, body: String, sim: Int,
+                   delayMs: Long, groupTime: Long?): List<String> {
+        requireDefault(c)
+        require(addresses.size in 1..500) { "تعداد گیرندگان باید بین ۱ تا ۵۰۰ باشد." }
+        require(delayMs in 0L..60_000L) { "زمان ارسال معتبر نیست." }
+        require(body.isNotBlank() && body.length <= 2000) { "متن باید بین ۱ تا ۲۰۰۰ نویسه باشد." }
+        check(ContextCompat.checkSelfPermission(c, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) { "مجوز ارسال پیامک لازم است." }
+        val subscriptionId = resolveSubscription(c, sim)
+        val due = System.currentTimeMillis() + delayMs
+        // Encrypt before taking the lock, so receiving and reading SMS never waits for it.
+        val rows = addresses.map { address ->
+            val to = cleanNumber(address) ?: return@map null
+            val item = JSONObject().put("to", to).put("body", body).put("sim", subscriptionId)
+                .put("due", due).put("scheduled", false)
+            if (groupTime != null) item.put("groupTime", groupTime)
+            UUID.randomUUID().toString() to SecureVault.encryptQueue(item.toString())
+        }
+        synchronized(this) {
+            val p = prefs(c)
+            beginRunIfIdle(p)
+            val edit = p.edit()
+            val now = System.currentTimeMillis()
+            rows.filterNotNull().forEachIndexed { index, (id, data) ->
+                // Millisecond offsets keep the order the user chose.
+                edit.putString("queue:$id", data).putString("status:$id", "queued")
+                    .putLong("t:$id", now).putLong("group:$id", due + index)
+            }
+            check(edit.commit()) { "ذخیره صف ارسال ممکن نشد." }
+            // The items are durable now; an alarm problem must not report them as unsent.
+            groupDues(p).minOrNull()?.let { first -> runCatching { scheduleGroup(c.applicationContext, first) } }
+            syncService(c.applicationContext)
+        }
+        return rows.map { it?.first ?: "" }
+    }
+
     @Synchronized fun queue(c: Context, address: String, body: String, sim: Int, delayMs: Long = 5000, group: Boolean = false, groupTime: Long? = null): String {
         requireDefault(c)
         require(delayMs in 0L..(30L * 24 * 60 * 60 * 1000)) { "زمان ارسال باید حداکثر ۳۰ روز آینده باشد." }
-        val to = address.map { it.digitToIntOrNull()?.digitToChar() ?: it }.joinToString("")
-            .replace(Regex("[\\s\\u00A0\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2069\\uFEFF()-]"), "")
-        require(Regex("^\\+?[0-9]{3,15}$").matches(to)) { "شماره گیرنده معتبر نیست." }
+        val to = cleanNumber(address)
+        require(to != null) { "شماره گیرنده معتبر نیست." }
         require(body.isNotBlank() && body.length <= 2000) { "متن باید بین ۱ تا ۲۰۰۰ نویسه باشد." }
         check(ContextCompat.checkSelfPermission(c, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) { "مجوز ارسال پیامک لازم است." }
         val subscriptionId = resolveSubscription(c, sim)
@@ -140,11 +202,7 @@ object SmsCore {
             .put("due", System.currentTimeMillis() + delayMs).put("scheduled", delayMs > 10000)
         if (groupTime != null) item.put("groupTime", groupTime)
         val grouped = group
-        if (grouped && prefs(c).all.keys.none { it.startsWith("group:") } &&
-            prefs(c).getString("bulk.active", null) == null) {
-            prefs(c).edit().putInt("bulk.issuesTotal", 0).putInt("bulk.accepted", 0).putInt("bulk.unconfirmed", 0).putInt("bulk.issueStreak", 0)
-                .remove("bulk.lastOutcome").remove("bulk.reason").commit()
-        }
+        if (grouped) beginRunIfIdle(prefs(c))
         val due = item.getLong("due")
         // "t:$id" lets prune() drop the oldest finished sends first.
         val edit = prefs(c).edit().putString("queue:$id", SecureVault.encryptQueue(item.toString()))
@@ -159,9 +217,9 @@ object SmsCore {
                 // records: use the already armed wake, only scan after process loss.
                 val earliest = if (groupDue != Long.MAX_VALUE &&
                     groupTimer?.isDone == false) groupDue else
-                    prefs(c).all.entries.filter { it.key.startsWith("group:") && it.value is Long }
-                        .map { it.value as Long }.minOrNull() ?: due
+                    groupDues(prefs(c)).minOrNull() ?: due
                 scheduleGroup(c.applicationContext, minOf(due, earliest))
+                syncService(c.applicationContext)
             } else {
                 arm(c, id, due)
                 // Without the exact-alarm permission (off by default on Android 14+) the alarm
@@ -201,8 +259,8 @@ object SmsCore {
     // Android's SENT callback confirms radio acceptance, not delivery.
     private const val BULK_GAP_MS = BulkQueuePolicy.GAP_MS
     private const val BULK_ACK_TIMEOUT_MS = BulkQueuePolicy.ACK_TIMEOUT_MS
-    private const val BULK_WINDOW_MS = BulkQueuePolicy.WINDOW_MS
-    private const val BULK_WINDOW_LIMIT = BulkQueuePolicy.WINDOW_LIMIT
+    /** Longest pause between two recipients during which the phone is kept awake. */
+    private const val BULK_NEAR_MS = 130_000L
 
     /** Migration of the previous stop-on-one-error policy. Only untouched
      * recipients resume; already attempted IDs are no longer in the queue. */
@@ -222,7 +280,9 @@ object SmsCore {
         migrateLegacyPause(c)
         val p = prefs(c)
         return mapOf(
-            "paused" to p.getBoolean("bulk.paused", false),
+            "paused" to (p.getBoolean("bulk.userPaused", false) && groupDues(p).isNotEmpty()),
+            "etaMs" to BulkQueuePolicy.estimateMs(
+                p.all.keys.count { it.startsWith("group:") }, p.getInt("bulk.parts", 1)),
             "reason" to (p.getString("bulk.reason", "") ?: ""),
             "queued" to p.all.keys.count { it.startsWith("group:") },
             "accepted" to p.getInt("bulk.accepted", 0),
@@ -242,14 +302,62 @@ object SmsCore {
         check(ContextCompat.checkSelfPermission(c, Manifest.permission.SEND_SMS) ==
             PackageManager.PERMISSION_GRANTED) { "مجوز ارسال پیامک لازم است." }
         val p = prefs(c)
-        if (p.getString("bulk.active", null) != null) return false
-        val earliest = p.all.entries.filter { it.key.startsWith("group:") && it.value is Long }
-            .map { it.value as Long }.minOrNull() ?: return false
-        check(p.edit().putBoolean("bulk.paused", false).remove("bulk.reason")
-            .putLong("bulk.nextAt", System.currentTimeMillis() + BULK_GAP_MS).commit())
-        scheduleGroup(c.applicationContext,
-            maxOf(earliest, System.currentTimeMillis() + BULK_GAP_MS))
+        val now = System.currentTimeMillis()
+        check(p.edit().remove("bulk.userPaused").remove("bulk.reason").commit())
+        val earliest = groupDues(p).minOrNull()
+        if (earliest == null) { syncService(c.applicationContext); return false }
+        if (p.getString("bulk.active", null) == null) {
+            // Skip a long error pause, but never go faster than the per-part pace.
+            val pace = minOf(p.getLong("bulk.lastAttemptAt", 0L), now) +
+                p.getInt("bulk.parts", 1) * BulkQueuePolicy.PART_INTERVAL_MS
+            val nextAt = maxOf(now, pace)
+            check(p.edit().putInt("bulk.issueStreak", 0).putLong("bulk.nextAt", nextAt).commit())
+            scheduleGroup(c.applicationContext, maxOf(earliest, nextAt))
+        }
+        syncService(c.applicationContext)
         return true
+    }
+
+    /** Stops before the next recipient. A message already handed to the radio is not recalled. */
+    @Synchronized fun pauseBulk(c: Context): Boolean {
+        val p = prefs(c)
+        if (groupDues(p).isEmpty()) return false
+        check(p.edit().putBoolean("bulk.userPaused", true).commit())
+        syncService(c.applicationContext)
+        return true
+    }
+
+    /** Drops recipients that were never attempted: all of them, or only [ids]. Returns the cancelled ids. */
+    @Synchronized fun cancelBulk(c: Context, ids: Collection<String>? = null): List<String> {
+        val p = prefs(c)
+        val all = p.all
+        val waiting = all.keys.filter { it.startsWith("group:") }.map { it.removePrefix("group:") }
+            .filter { (ids == null || it in ids) && all["status:$it"] == "queued" && all["bulk.active"] != it }
+        if (waiting.isEmpty()) return emptyList()
+        val edit = p.edit()
+        waiting.forEach { edit.remove("queue:$it").remove("group:$it").putString("status:$it", "cancelled") }
+        if (waiting.size == all.keys.count { it.startsWith("group:") }) {
+            edit.remove("bulk.userPaused").remove("bulk.reason")
+        }
+        check(edit.commit()) { "لغو صف ذخیره نشد." }
+        syncService(c.applicationContext)
+        return waiting
+    }
+
+    /** Tells the foreground service what to show, and starts or stops it when needed. */
+    private fun syncService(c: Context) {
+        runCatching {
+            val p = prefs(c)
+            val dues = groupDues(p)
+            val active = p.getString("bulk.active", null) != null
+            val near = dues.minOrNull()?.let { it - System.currentTimeMillis() <= BULK_NEAR_MS } == true
+            BulkSendService.sync(c, BulkSendService.Progress(
+                run = active || (near && !p.getBoolean("bulk.userPaused", false)),
+                left = dues.size + (if (active) 1 else 0),
+                accepted = p.getInt("bulk.accepted", 0),
+                issues = p.getInt("bulk.issuesTotal", 0),
+                reason = p.getString("bulk.reason", "").orEmpty()))
+        }
     }
 
     /** Advance to the next DIFFERENT recipient after a settled radio outcome.
@@ -260,18 +368,43 @@ object SmsCore {
         if (!BulkQueuePolicy.isSettled(state)) return
         val accepted = BulkQueuePolicy.isAccepted(state)
         val streak = if (accepted) 0 else p.getInt("bulk.issueStreak", 0) + 1
-        val nextAt = System.currentTimeMillis() + BulkQueuePolicy.nextDelayMs(state, streak)
+        val now = System.currentTimeMillis()
+        val parts = p.getInt("parts:$id", 1)
+        val attemptedAt = p.getLong("bulk.activeAt", now)
+        val nextAt = BulkQueuePolicy.nextAttemptAt(state, streak, attemptedAt, now, parts)
         val edit = p.edit().remove("bulk.active").remove("bulk.activeAt")
             .remove("bulk.reason").putLong("bulk.nextAt", nextAt)
             .putInt("bulk.issueStreak", streak).putString("bulk.lastOutcome", state)
+            .putInt("bulk.parts", parts).putLong("bulk.lastAttemptAt", attemptedAt)
         if (accepted) edit.putInt("bulk.accepted", p.getInt("bulk.accepted", 0) + 1)
-        if (state == "send_unconfirmed") edit.putInt("bulk.unconfirmed", p.getInt("bulk.unconfirmed", 0) + 1)
+        if (state == "send_unconfirmed") edit.putBoolean("uc:$id", true)
+            .putInt("bulk.unconfirmed", p.getInt("bulk.unconfirmed", 0) + 1)
         edit.remove("bulk.recipientSuffix")
         if (!accepted) edit.putInt("bulk.issuesTotal", p.getInt("bulk.issuesTotal", 0) + 1)
         check(edit.commit())
-        val next = p.all.entries.filter { it.key.startsWith("group:") && it.value is Long }
-            .map { it.value as Long }.minOrNull()
+        val next = groupDues(p).minOrNull()
         if (next != null) scheduleGroup(c.applicationContext, maxOf(next, nextAt))
+        syncService(c.applicationContext)
+        if (next == null) {
+            val ok = p.getInt("bulk.accepted", 0)
+            val issues = p.getInt("bulk.issuesTotal", 0)
+            // One summary instead of a sound or an alert for every recipient.
+            if (ok + issues > 1) notify(c, 6, "ارسال گروهی تمام شد",
+                "$ok پیام را شبکه پذیرفت" + (if (issues > 0) " و $issues پیام ناموفق یا بدون پاسخ ماند." else "."))
+            else if (state.startsWith("send_failed")) notify(c, id.hashCode(), "ارسال پیامک ناموفق بود",
+                state.substringAfter(':', "سیم‌کارت و وضعیت پیام را بررسی کنید."))
+        }
+    }
+
+    /** A radio answer that arrives after the gate moved on corrects the run's counters. */
+    private fun settleLate(p: SharedPreferences, id: String, state: String) {
+        if (!p.getBoolean("uc:$id", false) || state == "send_unconfirmed") return
+        val edit = p.edit().remove("uc:$id")
+            .putInt("bulk.unconfirmed", (p.getInt("bulk.unconfirmed", 0) - 1).coerceAtLeast(0))
+        if (BulkQueuePolicy.isAccepted(state)) edit
+            .putInt("bulk.accepted", p.getInt("bulk.accepted", 0) + 1)
+            .putInt("bulk.issuesTotal", (p.getInt("bulk.issuesTotal", 0) - 1).coerceAtLeast(0))
+        edit.apply()
     }
 
     // One durable alarm backs the whole group. An in-process timer avoids waiting
@@ -282,9 +415,10 @@ object SmsCore {
         groupTimer?.cancel(false)
         // Only between paced recipients, never while waiting for a missing SIM/permission.
         val wait = due - System.currentTimeMillis()
-        if (wait <= BULK_ACK_TIMEOUT_MS) holdAwake(c, wait.coerceAtLeast(0L) + 5_000L)
+        if (wait <= BULK_NEAR_MS && prefs(c).getString("bulk.reason", null).isNullOrEmpty())
+            holdAwake(c, wait.coerceAtLeast(0L) + 5_000L)
         groupDue = due
-        groupTimer = groupWorker.schedule({ drainGroup(c) },
+        groupTimer = groupWorker.schedule({ runCatching { drainGroup(c) } },
             (due - System.currentTimeMillis()).coerceAtLeast(0), java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
@@ -298,7 +432,8 @@ object SmsCore {
         val active = p.getString("bulk.active", null)
         if (active != null) {
             val started = p.getLong("bulk.activeAt", now)
-            if (BulkQueuePolicy.gateExpired(started, now)) {
+            val activeParts = p.getInt("parts:$active", 1)
+            if (BulkQueuePolicy.gateExpired(started, now, activeParts)) {
                 val old = status(c, active)
                 if (BulkQueuePolicy.releaseWithoutOutcome(old)) {
                     // Crashed before dispatch removed the queued item, or it was cancelled
@@ -309,6 +444,7 @@ object SmsCore {
                         it.key.startsWith("group:") && it.value is Long
                     }.map { it.value as Long }.minOrNull()
                     if (earliest != null) scheduleGroup(c, maxOf(earliest, now + BULK_GAP_MS))
+                    syncService(c)
                 } else {
                     val outcome = BulkQueuePolicy.afterTimeout(old)
                     if (outcome != old) check(p.edit().putString("status:$active", outcome).commit())
@@ -326,20 +462,19 @@ object SmsCore {
                     bulkReceipt(c, active, outcome)
                 }
             } else {
-                scheduleGroup(c, started + BULK_ACK_TIMEOUT_MS)
+                scheduleGroup(c, started + BulkQueuePolicy.ackTimeoutMs(activeParts))
             }
             return
         }
 
+        // resumeBulk() arms the queue again.
+        if (p.getBoolean("bulk.userPaused", false)) { syncService(c); return }
         val rows = p.all.entries.filter { it.key.startsWith("group:") && it.value is Long }
             .sortedBy { it.value as Long }
-        val first = rows.firstOrNull() ?: return
-        val window = p.getLong("bulk.windowStart", 0L)
-        val withinWindow = window > 0L && now >= window && now - window < BULK_WINDOW_MS
-        val count = if (withinWindow) p.getInt("bulk.windowCount", 0) else 0
-        val windowLimit = if (count >= BULK_WINDOW_LIMIT) window + BULK_WINDOW_MS else now
+        val first = rows.firstOrNull()
+        if (first == null) { syncService(c); return }
         val due = maxOf(first.value as Long,
-            BulkQueuePolicy.saneNextAt(p.getLong("bulk.nextAt", 0L), now), windowLimit)
+            BulkQueuePolicy.saneNextAt(p.getLong("bulk.nextAt", 0L), now))
         if (due > now) { scheduleGroup(c, due); return }
         val id = first.key.removePrefix("group:")
         val raw = p.getString("queue:$id", null)
@@ -355,6 +490,8 @@ object SmsCore {
             !isDefault(c) -> "پیام‌یار باید پیامک‌رسان پیش‌فرض باشد."
             ContextCompat.checkSelfPermission(c, Manifest.permission.SEND_SMS) !=
                 PackageManager.PERMISSION_GRANTED -> "مجوز ارسال پیامک غیرفعال شده است."
+            android.provider.Settings.Global.getInt(c.contentResolver,
+                android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1 -> "گوشی در حالت پرواز است."
             else -> {
                 val savedSim = runCatching {
                     JSONObject(SecureVault.decryptQueue(raw)).getInt("sim")
@@ -375,20 +512,20 @@ object SmsCore {
             check(p.edit().putString("bulk.reason", accessProblem)
                 .putLong("bulk.nextAt", recheck).commit())
             scheduleGroup(c.applicationContext, recheck)
+            syncService(c.applicationContext)
             return
         }
         // Commit the in-flight gate before calling Android's SMS API. An app
         // crash cannot cause this same message to be sent automatically twice.
         check(p.edit().putString("bulk.active", id).putLong("bulk.activeAt", now)
-            .remove("bulk.reason")
-            .putLong("bulk.windowStart", if (withinWindow) window else now)
-            .putInt("bulk.windowCount", count + 1).commit())
+            .putBoolean("bulkid:$id", true).remove("bulk.reason").commit())
         scheduleGroup(c, now + BULK_ACK_TIMEOUT_MS)
         dispatch(c, id)
         val state = status(c, id)
         // Dispatch can fail locally before any modem callbacks exist. Modem
         // failures release the gate through receipt only after all parts settle.
         if (BulkQueuePolicy.isSettled(state)) bulkReceipt(c, id, state)
+        else syncService(c)
     }
 
     fun receiveAlarm(c: Context, id: String) {
@@ -433,6 +570,7 @@ object SmsCore {
             !prefs(c).contains("group:$id")) return false
         prefs(c).edit().remove("queue:$id").remove("group:$id").putString("status:$id", "cancelled").commit()
         c.getSystemService(AlarmManager::class.java).cancel(alarmIntent(c, id))
+        syncService(c.applicationContext)
         return true
     }
     /** Removes bookkeeping of finished sends so the preferences file does not grow forever. */
@@ -457,7 +595,7 @@ object SmsCore {
         val edit = p.edit()
         finished.take(finished.size - keep).forEach { id ->
             listOf("status:$id", "row:$id", "notified:$id", "acks:$id:true", "acks:$id:false",
-                "ok:$id:true", "ok:$id:false", "parts:$id", "t:$id").forEach { edit.remove(it) }
+                "ok:$id:true", "ok:$id:false", "parts:$id", "t:$id", "uc:$id", "bulkid:$id").forEach { edit.remove(it) }
         }
         edit.apply()
     }
@@ -469,14 +607,16 @@ object SmsCore {
         val now = System.currentTimeMillis()
         val active = p.getString("bulk.active", null)
         if (active != null) {
-            scheduleGroup(c.applicationContext,
-                maxOf(now, minOf(now, p.getLong("bulk.activeAt", now)) + BULK_ACK_TIMEOUT_MS))
+            scheduleGroup(c.applicationContext, maxOf(now, minOf(now, p.getLong("bulk.activeAt", now)) +
+                BulkQueuePolicy.ackTimeoutMs(p.getInt("parts:$active", 1))))
+            syncService(c.applicationContext)
             return
         }
         val first = p.all.entries.filter { it.key.startsWith("group:") && it.value is Long }
             .map { it.value as Long }.minOrNull()
         if (first != null) scheduleGroup(c.applicationContext,
             maxOf(now, first, BulkQueuePolicy.saneNextAt(p.getLong("bulk.nextAt", 0L), now)))
+        syncService(c.applicationContext)
     }
 
     /** Keeps a never-attempted text visible under "ارسال‌نشده‌ها" instead of losing it. */
@@ -556,16 +696,21 @@ object SmsCore {
         recoverBulk(c)
     }
     /** Read native queued messages so their scheduled state remains visible after app restart. */
-    @Synchronized fun pending(c: Context): List<Map<String, Any>> =
-        prefs(c).all.keys.filter { it.startsWith("queue:") }.mapNotNull { key ->
+    fun pending(c: Context): List<Map<String, Any>> {
+        // Works on a snapshot, outside the lock: decrypting hundreds of rows at startup must
+        // not hold back the inbox.
+        val all = prefs(c).all
+        return all.entries.filter { it.key.startsWith("queue:") }.mapNotNull { (key, value) ->
             val id = key.removePrefix("queue:")
-            if (status(c, id) != "queued") return@mapNotNull null
+            if (all["status:$id"] != "queued" || value !is String) return@mapNotNull null
             try {
-                val item = JSONObject(SecureVault.decryptQueue(prefs(c).getString(key, "{}")!!))
+                val item = JSONObject(SecureVault.decryptQueue(value))
                 mapOf("id" to id, "to" to item.getString("to"), "body" to item.getString("body"),
-                    "due" to item.getLong("due"), "scheduled" to item.optBoolean("scheduled"))
+                    "due" to item.getLong("due"), "scheduled" to item.optBoolean("scheduled"),
+                    "bulk" to all.containsKey("group:$id"))
             } catch (_: Exception) { null }
         }.sortedBy { it["due"] as Long }
+    }
     @Synchronized fun dispatch(c: Context, id: String) {
         val raw = prefs(c).getString("queue:$id", null) ?: return
         if (status(c, id) != "queued") return
@@ -626,7 +771,8 @@ object SmsCore {
             // The SIM/permission check failed before a provider row existed: keep the text.
             else if (row == null) recordFailed(c, item.getString("to"), item.getString("body"),
                 item.optLong("groupTime", System.currentTimeMillis()))
-            notify(c, id.hashCode(), "ارسال پیامک انجام نشد", "پیام‌یار را باز کنید و وضعیت سیم‌کارت و مجوزها را بررسی کنید.")
+            if (!prefs(c).getBoolean("bulkid:$id", false))
+                notify(c, id.hashCode(), "ارسال پیامک انجام نشد", "پیام‌یار را باز کنید و وضعیت سیم‌کارت و مجوزها را بررسی کنید.")
         }
     }
     @Synchronized fun receipt(c: Context, intent: Intent, code: Int) {
@@ -674,6 +820,7 @@ object SmsCore {
         }
         check(preferences.edit().putStringSet(ackKey, acks).putStringSet(okKey, accepted)
             .putString("status:$id", next).commit())
+        if (next != previous) settleLate(preferences, id, next)
         // Sent callbacks release the next queued recipient; delivery reports
         // may arrive hours later and cannot safely be used as a throughput gate.
         if (!delivered && BulkQueuePolicy.canAdvanceAfterSent(next, acks.size, count)) {
@@ -693,6 +840,8 @@ object SmsCore {
                 c.contentResolver.update(Uri.parse(row), values, null, null)
             }
         }
+        // A broadcast has its own progress notification and one summary at the end.
+        if (preferences.getBoolean("bulkid:$id", false)) return
         if ((next == "accepted_by_radio" || next == "delivered") && !prefs(c).getBoolean("notified:$id", false)) {
             prefs(c).edit().putBoolean("notified:$id", true).apply()
             Notifier.sent(c, id)
@@ -724,7 +873,9 @@ object SmsCore {
             Notifier.incoming(c, address, contactName(c, address), body, item.getLong("received"))
         }
     }
-    @Synchronized fun drainIncoming(c: Context) {
+    /** Separate from the send lock: opening the inbox never waits for the send queue. */
+    private val incomingLock = Any()
+    fun drainIncoming(c: Context): Unit = synchronized(incomingLock) {
         val dir = incomingDir(c)
         dir.listFiles()?.filter { it.extension == "json" }?.forEach { file ->
             try {
@@ -736,9 +887,9 @@ object SmsCore {
             }
         }
     }
-    @Synchronized fun receive(c: Context, intent: Intent) {
+    fun receive(c: Context, intent: Intent): Unit = synchronized(incomingLock) {
         val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent)
-        if (parts.isEmpty()) return
+        if (parts.isEmpty()) return@synchronized
         val item = JSONObject().put("address", parts[0].originatingAddress ?: "ناشناس")
             .put("body", parts.joinToString("") { it.messageBody ?: "" })
             .put("sent", parts[0].timestampMillis).put("received", System.currentTimeMillis())
@@ -748,7 +899,7 @@ object SmsCore {
         val ciphertext = try { SecureVault.encryptIncoming(item.toString()) } catch (_: Exception) {
             // A temporarily unavailable Keystore must not prevent normal inbox delivery.
             storeIncoming(c, item)
-            return
+            return@synchronized
         }
         val output = file.startWrite()
         try { output.write(ciphertext.toByteArray(Charsets.UTF_8)); file.finishWrite(output) }

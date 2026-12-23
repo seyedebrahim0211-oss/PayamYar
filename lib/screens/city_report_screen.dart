@@ -151,7 +151,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
   final phone = TextEditingController();
   final name = TextEditingController();
   String category = '';
-  /// The internet form is offered only while the municipality's server accepts it.
+  /// Whether the municipality's server accepted internet reports when last asked.
   bool onlineOpen = false;
   bool online = false;
   bool busy = false;
@@ -191,7 +191,6 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     setState(() {
       number = savedNumber;
       onlineOpen = open;
-      if (!open) online = false;
     });
   }
 
@@ -243,16 +242,18 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     }
   }
 
-  Future<void> _pickPhoto() async {
+  Future<void> _pickPhoto(Future<Uint8List?> Function() source) async {
     try {
       // The native picker returns a small re-encoded JPEG, without the camera's hidden data.
-      final bytes = await ContactsBridge.pickPhoto();
+      final bytes = await source();
       if (bytes == null || !mounted) return;
       if (!CityReportService.isJpeg(bytes) || bytes.length > CityReportService.maxPhotoBytes) {
         _notice('این عکس قابل استفاده نیست؛ عکس دیگری انتخاب کنید.');
         return;
       }
       setState(() => photo = bytes);
+    } on PlatformException catch (e) {
+      _notice(e.message ?? 'انتخاب عکس انجام نشد.');
     } catch (_) {
       _notice('انتخاب عکس انجام نشد.');
     }
@@ -268,11 +269,14 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     super.dispose();
   }
 
-  void _notice(String text) {
+  void _notice(String text, {bool offerSms = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
+      ..showSnackBar(SnackBar(content: Text(text),
+        duration: Duration(seconds: offerSms ? 10 : 4),
+        action: !offerSms ? null : SnackBarAction(label: 'با پیامک',
+          onPressed: () { if (mounted) setState(() => online = false); })));
   }
 
   void _clearForm() {
@@ -365,11 +369,12 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
       ));
       if (mounted) tabs.animateTo(1);
     } on CityServiceMissing {
-      _notice('ثبت اینترنتی الان در دسترس نیست؛ «پیامکی» را انتخاب کنید.');
+      if (mounted) setState(() => onlineOpen = false);
+      _notice('سامانه الان گزارش اینترنتی نمی‌پذیرد. متن شما محفوظ است.', offerSms: true);
     } on StateError catch (e) {
       _notice(e.message);
     } catch (_) {
-      _notice('اتصال اینترنت برقرار نشد. متن محفوظ است؛ دوباره تلاش کنید یا «پیامکی» را انتخاب کنید.');
+      _notice('اتصال اینترنت برقرار نشد. متن محفوظ است؛ دوباره تلاش کنید یا بدون اینترنت بفرستید.', offerSms: true);
     }
   }
 
@@ -457,16 +462,25 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
       key: const ValueKey('city-137-form'),
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (onlineOpen) ...[
-          SegmentedButton<bool>(
-            segments: const [
-              ButtonSegment(value: false, icon: Icon(Icons.sms_outlined), label: Text('پیامکی')),
-              ButtonSegment(value: true, icon: Icon(Icons.wifi_rounded), label: Text('اینترنتی')),
-            ],
-            selected: {online},
-            onSelectionChanged: busy ? null : (v) => setState(() => online = v.first)),
-          const SizedBox(height: 12),
-        ],
+        SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, icon: Icon(Icons.sms_outlined), label: Text('پیامکی')),
+            ButtonSegment(value: true, icon: Icon(Icons.wifi_rounded), label: Text('اینترنتی')),
+          ],
+          selected: {online},
+          onSelectionChanged: busy ? null : (v) {
+            setState(() => online = v.first);
+            // The admin may have opened the service since the page was loaded.
+            if (online && !onlineOpen && widget.store.android) unawaited(_loadConfig());
+          }),
+        Padding(padding: const EdgeInsets.fromLTRB(6, 7, 6, 12), child: Text(
+          !online ? 'بدون اینترنت هم ارسال می‌شود. پیامک عکس ندارد؛ برای عکس، روش دیگر را بزنید.'
+              : onlineOpen ? 'با عکس؛ گزارش از سایت سامانه مستقیم به ربات بلهٔ مسئولان می‌رسد.'
+              : 'سامانه هنوز گزارش اینترنتی را باز نکرده یا گوشی به اینترنت وصل نیست. '
+                'می‌توانید امتحان کنید یا پیامک بفرستید.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: SType.small, height: 1.6,
+            color: online && !onlineOpen ? _tone(0) : scheme.onSurfaceVariant))),
         _step('۱', 'چه مشکلی دیده‌اید؟', [_categories()]),
         _step('۲', 'کجاست؟', [
           if (location == null)
@@ -498,8 +512,12 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
               decoration: _box(label: 'شماره تماس برای پیگیری (اختیاری)')),
             const SizedBox(height: 10),
             Align(alignment: AlignmentDirectional.centerStart, child: photo == null
-                ? OutlinedButton.icon(onPressed: busy ? null : _pickPhoto,
-                    icon: const Icon(Icons.add_a_photo_outlined), label: const Text('افزودن عکس خرابی'))
+                ? Wrap(spacing: 8, runSpacing: 6, children: [
+                    OutlinedButton.icon(onPressed: busy ? null : () => _pickPhoto(ContactsBridge.takePhoto),
+                      icon: const Icon(Icons.photo_camera_outlined), label: const Text('گرفتن عکس')),
+                    OutlinedButton.icon(onPressed: busy ? null : () => _pickPhoto(ContactsBridge.pickPhoto),
+                      icon: const Icon(Icons.add_a_photo_outlined), label: const Text('افزودن عکس خرابی')),
+                  ])
                 : Stack(children: [
                     ClipRRect(borderRadius: BorderRadius.circular(14),
                       child: Image.memory(photo!, width: 130, height: 100, fit: BoxFit.cover)),
@@ -685,7 +703,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
           icon: busy
               ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
               : const Icon(Icons.send_rounded),
-          label: Text(online ? 'ثبت گزارش' : 'ارسال گزارش با پیامک'))),
+          label: Text(online ? 'ارسال اینترنتی گزارش' : 'ارسال گزارش با پیامک'))),
     );
   });
 }

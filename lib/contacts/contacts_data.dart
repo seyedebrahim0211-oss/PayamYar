@@ -165,6 +165,7 @@ class ContactsBridge {
   static Future<bool> star(int id, bool value) async => await _c.invokeMethod<bool>('star', {'id': id, 'value': value}) ?? false;
   static Future<bool> join(List<int> ids) async => await _c.invokeMethod<bool>('join', {'ids': ids}) ?? false;
   static Future<Uint8List?> pickPhoto() => _c.invokeMethod<Uint8List>('pickPhoto');
+  static Future<Uint8List?> takePhoto() => _c.invokeMethod<Uint8List>('takePhoto');
 
   static Future<bool> saveFile(String name, String mime, Uint8List bytes) async =>
       await _c.invokeMethod<bool>('saveFile', {'name': name, 'mime': mime, 'bytes': bytes}) ?? false;

@@ -60,7 +60,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
   String lastSentBody = '';
   bool sending = false;
   bool _confirmingSend = false;
-  bool stopQueueing = false;
+  String? _lastBatchId;
   bool openingContacts = false;
   int queuedCount = 0;
   AppStore get store => widget.store;
@@ -82,7 +82,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     if (!mounted) return;
     setState(() {
       to.text = hasInitial ? widget.initialTo ?? '' : draft?.to ?? '';
-      body.text = hasInitial ? widget.initialBody ?? '' : draft?.body ?? '';
+      _setBody(hasInitial ? widget.initialBody ?? '' : draft?.body ?? '');
       if (!hasInitial) recipients.addAll(draft?.recipients ?? const <String>[]);
       if (widget.initialRecipients != null) recipients.addAll(widget.initialRecipients!);
     });
@@ -143,7 +143,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
       if (!mounted) return;
       final valid = contacts.where((c) =>
         _isNumber(_normalize(c['number'] ?? ''))).map((c) =>
-          <String, String>{'name': c['name'] ?? '', 'number': RecipientSuggestions.key(c['number'] ?? '')}).toList();
+          <String, String>{...c, 'name': c['name'] ?? '', 'number': RecipientSuggestions.key(c['number'] ?? '')}).toList();
       setState(() {
         _contacts = valid;
         _frequency = RecipientSuggestions.frequency(store.messages);
@@ -248,7 +248,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
       if (!mounted) return;
       FocusManager.instance.primaryFocus?.unfocus();
       final valid = contacts.where((c) => _isNumber(_normalize(c['number'] ?? '')))
-          .map((c) => <String, String>{'name': c['name'] ?? '', 'number': _normalize(c['number'] ?? '')})
+          .map((c) => <String, String>{...c, 'name': c['name'] ?? '', 'number': _normalize(c['number'] ?? '')})
           .toList();
       setState(() {
         _contacts = valid;
@@ -257,7 +257,6 @@ class _ComposeScreenState extends State<ComposeScreen> {
         _refreshSuggestions();
       });
       final selected = await showContactPicker(context,
-        frequency: _frequency,
         contacts: valid,
         selected: {...recipients}, maxSelection: maxRecipients);
       if (selected == null || !mounted) return;
@@ -323,6 +322,27 @@ class _ComposeScreenState extends State<ComposeScreen> {
       store.onNotice?.call(e.message?.toString() ?? 'نام یا مخاطبان گروه معتبر نیست.');
       return null;
     }
+  }
+
+  /// Same pace as BulkQueuePolicy.estimateMs on the Android side.
+  String _estimate(int count, String text) {
+    final parts = TextPolish.smsParts(store.settings?.withSignature(text) ?? text).parts;
+    final seconds = count * (parts * 2.5 > 4 ? parts * 2.5 : 4);
+    return 'حدود ${Jalali.digits((seconds / 60).ceil())} دقیقه';
+  }
+
+  /// Replaces the text and leaves a valid cursor at its end. Assigning `body.text` drops the
+  /// selection (offset -1), after which Android's selection handles stop working.
+  void _setBody(String text) => body.value = TextEditingValue(
+    text: text, selection: TextSelection.collapsed(offset: text.length));
+
+  /// Inserts at the cursor (or replaces the selection), like a keyboard would.
+  void _insertBody(String text) {
+    final at = body.selection;
+    if (!at.isValid) return _setBody(body.text + text);
+    body.value = TextEditingValue(
+      text: body.text.replaceRange(at.start, at.end, text),
+      selection: TextSelection.collapsed(offset: at.start + text.length));
   }
 
   Future<void> _reloadSims() async {
@@ -408,8 +428,8 @@ class _ComposeScreenState extends State<ComposeScreen> {
               Text('متن پیام به ${targets.length} شماره، به‌صورت پیامک جداگانه ارسال می‌شود. '
                 'اپراتور ممکن است برای هر پیامک هزینه دریافت کند. '
                 'سیم‌کارت انتخابی: ${store.sims.where((sim) => sim['id'] == groupSim).map((sim) => sim['label']).firstOrNull ?? 'انتخاب‌شده'}. '
-                'پس از تأیید، پیام‌ها در صف کنترل‌شده (حداکثر ۱۲ تلاش در دقیقه و فاصله دست‌کم ۴ ثانیه) ثبت می‌شوند. '
-                'پس از مشخص‌شدن نتیجهٔ همهٔ بخش‌های پیامک، نوبت مخاطب بعدی می‌رسد. در خطا یا بی‌پاسخی، صف با فاصلهٔ بیشتر ادامه پیدا می‌کند و تلاش قبلی خودکار تکرار نمی‌شود. '
+                'پس از تأیید، همه با هم در صف ثبت و پشت سر هم ارسال می‌شوند (حداکثر ۲۴ بخش پیامک در دقیقه، تا اندروید ارسال را متوقف نکند)؛ حتی وقتی صفحه خاموش است. '
+                'زمان تقریبی: ${_estimate(targets.length, text)}. پیامِ امتحان‌شده خودکار تکرار نمی‌شود. '
                 'این روش تضمین عبور از محدودیت اپراتور نیست؛ $undoNote'),
               const SizedBox(height: 12),
               const CarrierSmsLimits(compact: true),
@@ -429,68 +449,36 @@ class _ComposeScreenState extends State<ComposeScreen> {
     final acceptedAt = <String, DateTime>{};
     setState(() {
       sending = true;
-      stopQueueing = false;
       queuedCount = 0;
       lastSentBody = text;
       undoGroup.clear();
     });
     final failed = <String>[];
-    var processed = 0;
-    for (final number in targets) {
-      if (stopQueueing) break;
-      final queuedAt = DateTime.now();
-      final pending = await store.send(number, text, groupSim: groupSim,
-        groupTime: savedGroup == null ? null : queuedAt,
-        silent: targets.length > 1);
-      processed++;
-      if (stopQueueing && pending != null) {
-        await store.undo(pending);
-        break;
-      }
-      if (pending == null && store.android) {
-        failed.add(number);
-      } else {
-        if (pending != null) {
-          undoGroup.add(pending);
-          acceptedAt[number] = queuedAt;
-        }
-        if (mounted) {
-          queuedCount++;
-          if (queuedCount == 1 || queuedCount % 10 == 0 || processed == targets.length) {
-            setState(() {});
-          }
-        }
-      }
+    final at = DateTime.now();
+    if (targets.length > 1 || groupMode) {
+      final accepted = await store.sendBulk(targets, text, sim: groupSim, at: at,
+        stampTime: savedGroup != null);
+      undoGroup.addAll(accepted.values);
+      if (store.android) failed.addAll(targets.where((t) => !accepted.containsKey(t)));
+      for (final number in accepted.keys) { acceptedAt[number] = at; }
+      queuedCount = accepted.length;
+    } else {
+      final pending = await store.send(targets.single, text);
+      if (pending == null && store.android) failed.add(targets.single);
     }
-    if (targets.length > 1) store.notifyBulkQueueChanged();
     // Log only messages actually accepted into the native queue.
     // The group's original text is encrypted in Android Keystore; delivery
     // status is reconciled against SMS rows, never fabricated as 'sent'.
+    _lastBatchId = null;
     if (savedGroup != null && acceptedAt.isNotEmpty) {
       try {
-        await store.smsGroups.recordBatch(savedGroup.id,
+        _lastBatchId = await store.smsGroups.recordBatch(savedGroup.id,
           store.settings?.withSignature(text) ?? text, acceptedAt, exactTime: true);
       } catch (_) {
         store.onNotice?.call('ثبت سابقه ارسال گروه در حافظه امن ممکن نشد؛ پیام‌های صف‌شده حذف نشده‌اند.');
       }
     }
     if (!mounted) return;
-    if (stopQueueing) {
-      // Numbers whose undo window already ran out are still going to receive the SMS;
-      // restoring them too would make a second tap on Send message them twice.
-      final stillGoing = {
-        for (final p in undoGroup) if (store.pendingSends.contains(p)) store.key(p.to)
-      };
-      setState(() {
-        sending = false;
-        recipients
-          ..clear()
-          ..addAll(targets.where((t) => !stillGoing.contains(store.key(t))));
-        body.text = text;
-      });
-      await _saveDraft(immediate: true);
-      return;
-    }
     setState(() { sending = false; });
     if (targets.length == 1 && failed.isEmpty) {
       final address = targets.single;
@@ -512,7 +500,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     });
     await _saveDraft(immediate: true);
     if (!mounted) return;
-    if (failed.isNotEmpty) {
+    if (failed.isNotEmpty && queuedCount > 0) {
       store.onNotice?.call('${failed.length} شماره در صف قرار نگرفت؛ متن برای ارسال مجدد محفوظ است.');
     }
   }
@@ -536,7 +524,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
             for (final symbol in stickers)
               ActionChip(label: Text(symbol, style: const TextStyle(fontSize: 24)),
                 onPressed: () {
-                  setState(() => body.text += symbol);
+                  setState(() => _insertBody(symbol));
                   _saveDraft();
                   Navigator.pop(ctx);
                 }),
@@ -578,7 +566,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
       ],
     ));
     if (apply != true || !mounted) return;
-    setState(() => body.text = compact);
+    setState(() => _setBody(compact));
     await _saveDraft(immediate: true);
   }
 
@@ -611,12 +599,12 @@ class _ComposeScreenState extends State<ComposeScreen> {
           subtitle: Text(const ['دوستانه', 'رسمی', 'خانوادگی'][index]),
           title: Text(text), onTap: () => Navigator.pop(sheet, text)),
         if (draft.isNotEmpty && !favorites.contains(draft)) ListTile(
-          leading: const Icon(Icons.bookmark_add_outlined), title: const Text('ذخیره متن فعلی در علاقه‌مندی‌ها'),
+          leading: const Icon(Icons.bookmark_add_outlined), title: const Text('ذخیره متن فعلی در برگزیده‌ها'),
           onTap: () async {
             await preferences.setStringList('occasionFavorites', {...favorites, draft}.toList());
             if (sheet.mounted) Navigator.pop(sheet);
           }),
-        if (favorites.isNotEmpty) const ListTile(title: Text('علاقه‌مندی‌ها')),
+        if (favorites.isNotEmpty) const ListTile(title: Text('برگزیده‌ها')),
         for (final favorite in favorites) ListTile(title: Text(favorite),
           onTap: () => Navigator.pop(sheet, favorite)),
       ])));
@@ -638,7 +626,8 @@ class _ComposeScreenState extends State<ComposeScreen> {
       ),
       body: Column(children: [
         Expanded(child: ListView(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          // No onDrag dismissal: scrolling to the rest of a long text closed the keyboard and
+          // dropped the text selection.
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
           if (widget.lockGroupRecipients)
             Card(
@@ -900,7 +889,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
               onPressed: () async {
                 final card = await selectContactForSms(context);
                 if (card == null || !mounted) return;
-                setState(() => body.text = body.text.trim().isEmpty ? card : '${body.text}\n$card');
+                setState(() => _setBody(body.text.trim().isEmpty ? card : '${body.text}\n$card'));
                 _saveDraft();
               },
               icon: const Icon(Icons.contact_page_outlined),
@@ -929,7 +918,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                   child: Wrap(spacing: 8, runSpacing: 8, children: [
                     for (final suggestion in quickTexts)
                       ActionChip(label: Text(suggestion), onPressed: () {
-                        setState(() => body.text = suggestion);
+                        setState(() => _setBody(suggestion));
                         _saveDraft();
                       }),
                   ]),
@@ -938,7 +927,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                   onPressed: () async {
                     final result = await showTemplatesSheet(context, store, currentText: body.text);
                     if (result == null || !mounted) return;
-                    setState(() => body.text = result);
+                    setState(() => _setBody(result));
                     _saveDraft();
                   },
                   icon: const Icon(Icons.library_books_outlined, size: 18),
@@ -974,7 +963,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                   onPressed: body.text.trim().isEmpty ? null : () async {
                     final edited = await showPolishSheet(context, body.text);
                     if (edited == null || !mounted) return;
-                    setState(() => body.text = edited);
+                    setState(() => _setBody(edited));
                     _saveDraft();
                   }),
               ],
@@ -997,32 +986,29 @@ class _ComposeScreenState extends State<ComposeScreen> {
                 enabled: !sending,
                 onSend: () => _send(),
                 onUndo: () async {
-                  var cancelled = 0;
-                  final cancelledTo = <String>[];
-                  stopQueueing = true;
-                  for (final request in List<PendingSend>.of(undoGroup)) {
-                    if (!request.deadline.isAfter(DateTime.now())) continue;
-                    if (!store.pendingSends.contains(request)) continue;
-                    if (await store.undo(request)) {
-                      cancelled++;
-                      cancelledTo.add(request.to);
-                    }
+                  final batch = _lastBatchId;
+                  final cancelled = await store.undoBulk(List<PendingSend>.of(undoGroup));
+                  if (batch != null && cancelled.isNotEmpty) {
+                    // A cancelled recipient never got the message: keep it out of the history.
+                    await store.smsGroups.removeRecipientsFromBatch(batch, cancelled.map((p) => p.to));
                   }
                   if (!mounted) return;
                   setState(() {
                     // Put back exactly the recipients whose message was really cancelled.
-                    for (final n in cancelledTo) {
-                      if (!recipients.any((r) => store.key(r) == store.key(n))) recipients.add(n);
+                    if (!widget.lockGroupRecipients) {
+                      for (final p in cancelled) {
+                        if (!recipients.any((r) => store.key(r) == store.key(p.to))) recipients.add(p.to);
+                      }
                     }
-                    undoGroup.removeWhere((p) => !store.pendingSends.contains(p));
-                    if (cancelled > 0 || sending) body.text = lastSentBody;
+                    undoGroup.clear();
+                    if (cancelled.isNotEmpty && body.text.trim().isEmpty) _setBody(lastSentBody);
                   });
-                  if (cancelled > 0 || stopQueueing) _saveDraft();
+                  if (cancelled.isNotEmpty) _saveDraft();
                 },
               ),
               const SizedBox(width: 12),
               Expanded(child: Text(sending
-                  ? '${Jalali.digits(queuedCount)} از ${Jalali.digits(count)} ثبت در صف کنترل‌شده'
+                  ? 'در حال ثبت ${Jalali.digits(count)} پیام در صف…'
                   : count > 1 ? 'ارسال جداگانه به ${Jalali.digits(count)} مخاطب' : 'ارسال پیامک',
                 style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w800))),
             ]),

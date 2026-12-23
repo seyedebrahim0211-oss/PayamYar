@@ -126,6 +126,7 @@ void main() {
     expect(find.text('افزودن موقعیت من'), findsOneWidget);
     expect(find.text('شماره تماس برای پیگیری (اختیاری)'), findsOneWidget);
     expect(find.text('افزودن عکس خرابی'), findsOneWidget);
+    expect(find.text('گرفتن عکس'), findsOneWidget);
     expect(find.byTooltip('شماره دریافت گزارش پیامکی'), findsNothing);
   });
 
@@ -139,7 +140,14 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: Directionality(textDirection: TextDirection.rtl,
       child: CityReportScreen(store: store))));
     await tester.pumpAndSettle();
-    expect(find.text('اینترنتی'), findsNothing);
+    // Both ways are always offered; without a server the user is told, not blocked.
+    expect(find.text('پیامکی'), findsOneWidget);
+    expect(find.text('اینترنتی'), findsOneWidget);
+    await tester.tap(find.text('اینترنتی'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('می‌توانید امتحان کنید یا پیامک بفرستید'), findsOneWidget);
+    await tester.tap(find.text('پیامکی'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('ارسال گزارش با پیامک'));
     await tester.pumpAndSettle();
     expect(find.text('نوع خرابی را انتخاب کنید.'), findsOneWidget);

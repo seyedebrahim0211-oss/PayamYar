@@ -2,7 +2,7 @@
 /**
  * Plugin Name: PayamYar 137
  * Description: دریافت گزارش‌های سامانه ۱۳۷ شهرداری بشرویه از پیام‌یار و ارسال آن به بله و ایتا برای افرادی که مدیر تعیین می‌کند.
- * Version: 0.4.0
+ * Version: 0.5.0
  * Requires at least: 5.8
  * Requires PHP: 7.4
  */
@@ -424,10 +424,10 @@ function py137_bale_chats($data) {
     return array_values($out);
 }
 
-/** Best effort after the text was delivered; the photo also stays in the site's admin panel. */
+/** Returns true only when the messenger confirmed the photo; it also stays in the site's admin panel. */
 function py137_send_photo($service, $chat, $caption, $path, $settings) {
     $token = py137_token($service, $settings);
-    if ($token === '') { return; }
+    if ($token === '') { return false; }
     [$url, $field] = $service === 'bale'
         ? ['https://tapi.bale.ai/bot' . $token . '/sendPhoto', 'photo']
         : ['https://eitaayar.ir/api/' . $token . '/sendFile', 'file'];
@@ -438,8 +438,11 @@ function py137_send_photo($service, $chat, $caption, $path, $settings) {
     }
     $body .= "--$boundary\r\nContent-Disposition: form-data; name=\"$field\"; filename=\"report.jpg\"\r\n"
         . "Content-Type: image/jpeg\r\n\r\n" . file_get_contents($path) . "\r\n--$boundary--\r\n";
-    wp_remote_post($url, ['timeout' => 20, 'body' => $body,
+    $response = wp_remote_post($url, ['timeout' => 20, 'body' => $body,
         'headers' => ['Content-Type' => 'multipart/form-data; boundary=' . $boundary]]);
+    if (is_wp_error($response)) { return false; }
+    $data = json_decode(wp_remote_retrieve_body($response), true);
+    return is_array($data) && !empty($data['ok']);
 }
 
 add_action('py137_forward', function ($id, $try) {
@@ -448,16 +451,28 @@ add_action('py137_forward', function ($id, $try) {
     $settings = py137_settings();
     $done = get_post_meta($id, '_py137_done', true);
     $done = is_array($done) ? $done : [];
+    $photo_done = get_post_meta($id, '_py137_photo_done', true);
+    $photo_done = is_array($photo_done) ? $photo_done : [];
+    $path = py137_photo_path($id);
     $failed = [];
     foreach (py137_recipients($settings['recipients']) as [$service, $chat]) {
         $key = $service . ':' . $chat;
-        if (in_array($key, $done, true)) { continue; } // Never message the same person twice.
-        if (py137_send($service, $chat, "گزارش ۱۳۷ شهرداری بشرویه\nکد: 137-$id\n" . $post->post_content, $settings)) {
+        // Text and photo are tracked apart: a lost photo is retried without repeating the text.
+        if (in_array($key, $done, true)) {
+            // Already has the text.
+        } elseif (py137_send($service, $chat, "گزارش ۱۳۷ شهرداری بشرویه\nکد: 137-$id\n" . $post->post_content, $settings)) {
             $done[] = $key;
             update_post_meta($id, '_py137_done', $done);
-            if (($path = py137_photo_path($id)) !== '') { py137_send_photo($service, $chat, "عکس گزارش 137-$id", $path, $settings); }
         } else {
             $failed[] = $key;
+            continue;
+        }
+        if ($path === '' || in_array($key, $photo_done, true)) { continue; }
+        if (py137_send_photo($service, $chat, "عکس گزارش 137-$id", $path, $settings)) {
+            $photo_done[] = $key;
+            update_post_meta($id, '_py137_photo_done', $photo_done);
+        } else {
+            $failed[] = $key . ' (عکس)';
         }
     }
     update_post_meta($id, '_py137_failed', $failed);

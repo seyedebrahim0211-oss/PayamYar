@@ -81,7 +81,7 @@ class ContactDetailScreen extends StatelessWidget {
           appBar: AppBar(
             actions: [
               IconButton(
-                tooltip: c.starred ? 'حذف از علاقه‌مندی‌ها' : 'افزودن به علاقه‌مندی‌ها',
+                tooltip: c.starred ? 'حذف از برگزیده‌ها' : 'افزودن به برگزیده‌ها',
                 icon: Icon(c.starred ? Icons.star_rounded : Icons.star_border_rounded,
                     color: c.starred ? const Color(0xFFE0A526) : null),
                 onPressed: () => contacts.toggleStar(c),

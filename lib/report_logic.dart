@@ -39,6 +39,8 @@ class PeriodInsight {
   final int sent;
   /// Outgoing rows that have not yet been accepted by the radio.
   final int awaiting;
+  /// Attempted, but the phone never learned the result: neither sent nor failed.
+  final int unconfirmed;
   /// Explicit radio send failures, not undelivered recipient reports.
   final int failed;
   /// Accepted by the network but recipient delivery report failed.
@@ -76,6 +78,7 @@ class PeriodInsight {
     required this.received,
     required this.sent,
     this.awaiting = 0,
+    this.unconfirmed = 0,
     this.failed = 0,
     this.deliveryFailed = 0,
     this.prevReceived = 0,
@@ -187,7 +190,7 @@ class _Acc {
   final DateTime start;
   final DateTime prevStart;
   int received = 0, sent = 0, prevReceived = 0, prevSent = 0;
-  int awaiting = 0, failed = 0, deliveryFailed = 0;
+  int awaiting = 0, unconfirmed = 0, failed = 0, deliveryFailed = 0;
   int deposits = 0, withdrawals = 0, prevDeposits = 0, prevWithdrawals = 0;
   int otp = 0, suspicious = 0;
   final contacts = <String, int>{};
@@ -316,11 +319,16 @@ ReportResult buildReportAt(List<MessageRecord> messages, DateTime now) {
         if (m.delivery >= 64) a.deliveryFailed++;
       } else if (isFailedSend) {
         a.failed++;
+      } else if (m.sendUnconfirmed) {
+        a.unconfirmed++;
       } else if (isAwaitingSend) {
         a.awaiting++;
       } else {
         a.received++;
       }
+      // Failed and waiting rows are shown on their own. Counting them here too made the
+      // shares of the categories add up to more than 100%.
+      if (isFailedSend || isAwaitingSend) continue;
       a.cats[category] = a.cats[category]! + 1;
       a.hours[m.date.hour]++;
       a.weekdays[weekday]++;
@@ -382,6 +390,7 @@ ReportResult buildReportAt(List<MessageRecord> messages, DateTime now) {
           received: a.received,
           sent: a.sent,
           awaiting: a.awaiting,
+          unconfirmed: a.unconfirmed,
           failed: a.failed,
           deliveryFailed: a.deliveryFailed,
           prevReceived: a.prevReceived,
@@ -528,6 +537,10 @@ String reportAsText(ReportResult r, PeriodInsight p, ReportPeriod period, {requi
   b.writeln('📊 گزارش پیام‌یار — ${reportPeriodNames[period]} اخیر (${fa('${j[0]}/${j[1]}/${j[2]}')})');
   b.writeln('');
   b.writeln('✉️ دریافتی: ${fa(p.received)} • ارسالی: ${fa(p.sent)} • میانگین روزانه: ${fa(p.perDay.toStringAsFixed(1))}');
+  if (p.failed + p.deliveryFailed + p.unconfirmed + p.awaiting > 0) {
+    b.writeln('   • ارسال ناموفق: ${fa(p.failed)} • تحویل ناموفق: ${fa(p.deliveryFailed)} • '
+        'بدون پاسخ شبکه: ${fa(p.unconfirmed)} • در انتظار: ${fa(p.awaiting)}');
+  }
   for (final c in MessageCategory.values) {
     final names = {
       MessageCategory.personal: 'شخصی',
@@ -592,6 +605,8 @@ List<List<String>> reportMetricsCsvRows(PeriodInsight p, ReportPeriod period) {
     ['دوره', reportPeriodNames[period] ?? period.name, '', ''],
     ['پیام', 'تعداد', '${p.received}', '${p.sent}'],
     ['پیام', 'دوره قبل', '${p.prevReceived}', '${p.prevSent}'],
+    ['وضعیت ارسال', 'ارسال ناموفق / تحویل ناموفق', '${p.failed}', '${p.deliveryFailed}'],
+    ['وضعیت ارسال', 'بدون پاسخ شبکه / در انتظار', '${p.unconfirmed}', '${p.awaiting}'],
     ['امنیت', 'مشکوک / کد تأیید', '${p.suspicious}', '${p.otp}'],
     ['فعالیت', 'تعداد مخاطبان / روزها', '${p.people}', '${p.days}'],
     ['مالی (تومان)', 'واریزی / برداشتی', '${p.deposits}', '${p.withdrawals}'],
@@ -599,7 +614,10 @@ List<List<String>> reportMetricsCsvRows(PeriodInsight p, ReportPeriod period) {
     for (var i = 0; i < p.trendLabels.length && i < p.trendIn.length && i < p.trendOut.length; i++)
       ['روند', p.trendLabels[i], '${p.trendIn[i]}', '${p.trendOut[i]}'],
     for (final e in p.categories.entries)
-      ['دسته‌بندی', e.key.name, '${e.value}', ''],
+      ['دسته‌بندی', switch (e.key) {
+        MessageCategory.personal => 'شخصی', MessageCategory.banking => 'بانکی',
+        MessageCategory.service => 'خدماتی', MessageCategory.advertising => 'تبلیغاتی',
+      }, '${e.value}', ''],
   ];
   return rows;
 }

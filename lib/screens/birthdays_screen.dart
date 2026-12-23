@@ -423,7 +423,8 @@ class _BirthdayEditorState extends State<_BirthdayEditor> {
                       ListTile(title: Text(t, maxLines: 3), onTap: () => Navigator.pop(ctx, t)),
                   ]),
                 );
-                if (picked != null) setState(() => message.text = picked);
+                if (picked != null) setState(() => message.value = TextEditingValue(
+                  text: picked, selection: TextSelection.collapsed(offset: picked.length)));
               },
             ),
           ]),

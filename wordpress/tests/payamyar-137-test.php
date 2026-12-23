@@ -85,6 +85,34 @@ check(is_file($dir . '.htaccess'), 'the photo folder is closed');
 check(py137_store_photo(base64_encode('<?php evil();')) === '', 'a non-image is refused');
 ob_start(); imagepng($image); check(py137_store_photo(base64_encode(ob_get_clean())) === '', 'only JPEG is accepted');
 
+// A photo that Bale did not accept is retried, and nobody gets the text twice.
+$meta = [9 => ['_py137_photo' => $name]];
+$sent = [];
+$photo_ok = false;
+function get_post($id) { return (object) ['ID' => $id, 'post_type' => PY137_TYPE, 'post_content' => 'متن']; }
+function get_post_meta($id, $key, $single = false) { global $meta; return $meta[$id][$key] ?? ''; }
+function update_post_meta($id, $key, $value) { global $meta; $meta[$id][$key] = $value; }
+function wp_parse_args($a, $d) { return array_merge($d, $a); }
+function is_wp_error($v) { return false; }
+function wp_remote_retrieve_body($r) { return $r; }
+function wp_remote_post($url, $args) {
+    global $sent, $photo_ok;
+    $photo = substr($url, -10) === '/sendPhoto';
+    $sent[] = $photo ? 'photo' : 'text';
+    return json_encode(['ok' => !$photo || $photo_ok]);
+}
+$options['py137_settings'] = ['bale_token' => 'mine', 'recipients' => 'bale:42'];
+$log = [];
+$forward = $hooks['py137_forward'][0];
+$forward(9, 1);
+check($sent === ['text', 'photo'] && $meta[9]['_py137_failed'] === ['bale:42 (عکس)'], 'a refused photo is reported');
+check($log === [['later', [9, 2]]], 'a refused photo is retried later');
+$photo_ok = true;
+$forward(9, 2);
+check($sent === ['text', 'photo', 'photo'] && $meta[9]['_py137_failed'] === [], 'only the photo is sent again');
+$forward(9, 3);
+check(count($sent) === 3, 'nothing is sent twice');
+
 // The app and the plugin must offer the same report kinds, or every report is refused.
 preg_match('/categories = <String>\[(.*?)\];/s', file_get_contents(__DIR__ . '/../../lib/city_report.dart'), $m);
 preg_match_all("/'([^']+)'/", $m[1], $kinds);

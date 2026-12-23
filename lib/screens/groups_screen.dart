@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../app_store.dart';
 import '../jalali.dart';
+import '../persian_sort.dart';
 import '../sms_groups.dart';
 import '../sms_bridge.dart';
 import 'compose_screen.dart';
@@ -67,12 +68,14 @@ class GroupsScreen extends StatelessWidget {
                   if (e.value.trim().isNotEmpty)
                     SmsGroupStore.normalize(e.key): e.value.trim(),
               };
+              final names = {for (final number in group.recipients)
+                number: mapped[SmsGroupStore.normalize(number)] ?? store.displayName(number)};
+              final members = PersianSort.sorted(group.recipients, (number) => names[number]!);
               return ListView.builder(
-                itemCount: group.recipients.length,
+                itemCount: members.length,
                 itemBuilder: (_, index) {
-                  final number = group.recipients[index];
-                  final fallback = store.displayName(number);
-                  final name = mapped[SmsGroupStore.normalize(number)] ?? fallback;
+                  final number = members[index];
+                  final name = names[number]!;
                   final saved = name != number && name.trim().isNotEmpty;
                   return ListTile(
                     leading: CircleAvatar(

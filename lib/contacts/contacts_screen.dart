@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../app_store.dart';
 import '../jalali.dart';
+import '../persian_sort.dart';
 import '../screens/compose_screen.dart';
 import '../sms_bridge.dart';
 import 'contact_detail_screen.dart';
@@ -63,23 +64,27 @@ class _ContactsScreenState extends State<ContactsScreen> with WidgetsBindingObse
   String? groupFilter;
   bool favorites = false;
   final Set<int> selected = {};
-  /// 0 = الفبا، 1 = الفبا وارونه، 2 = علاقه‌مندی‌ها اول، 3 = تازه‌ترین افزوده‌ها.
+  /// 0 = برگزیده‌ها و سپس الفبا، 1 = الفبا وارونه، 2 = فقط الفبا، 3 = تازه‌ترین افزوده‌ها.
   int sort = 0;
   List<PhoneContact> _visible = const [];
-  static const _sortNames = ['الفبا (آ تا ی)', 'الفبا (ی تا آ)', 'علاقه‌مندی‌ها اول', 'تازه‌ترین‌ها'];
+  static const _sortNames = ['برگزیده‌ها، سپس الفبا', 'الفبا (ی تا آ)', 'فقط الفبا (آ تا ی)', 'تازه‌ترین‌ها'];
 
   List<PhoneContact> _sorted(List<PhoneContact> list) {
     switch (sort) {
       case 1:
         return list.reversed.toList();
-      case 2:
-        return [...list.where((c) => c.starred), ...list.where((c) => !c.starred)];
       case 3:
         return [...list]..sort((a, b) => b.id.compareTo(a.id));
+      case 0 when _starredFirst:
+        return [...list.where((c) => c.starred), ...list.where((c) => !c.starred)];
       default:
         return list;
     }
   }
+
+  bool get _starredFirst => sort == 0 && query.trim().isEmpty && !favorites && groupFilter == null;
+  String _section(PhoneContact c) =>
+      _starredFirst && c.starred ? '★ برگزیده‌ها' : PersianSort.section(c.name);
 
   Future<void> _mergeAll() async {
     final clusters = contacts.duplicates;
@@ -165,7 +170,7 @@ class _ContactsScreenState extends State<ContactsScreen> with WidgetsBindingObse
       case 'star':
       case 'unstar':
         final n = await contacts.setStar(list, action == 'star');
-        _notice(action == 'star' ? '${Jalali.digits(n)} مخاطب به علاقه‌مندی‌ها اضافه شد.' : '${Jalali.digits(n)} مخاطب از علاقه‌مندی‌ها برداشته شد.');
+        _notice(action == 'star' ? '${Jalali.digits(n)} مخاطب به برگزیده‌ها اضافه شد.' : '${Jalali.digits(n)} مخاطب از برگزیده‌ها برداشته شد.');
       case 'merge':
         if (list.length < 2) {
           _notice('برای ادغام دست‌کم دو مخاطب انتخاب کنید.');
@@ -240,8 +245,8 @@ class _ContactsScreenState extends State<ContactsScreen> with WidgetsBindingObse
                       onSelected: _bulk,
                       itemBuilder: (_) => [
                         const PopupMenuItem(value: 'merge', child: ListTile(dense: true, leading: Icon(Icons.merge_rounded), title: Text('ادغام انتخاب‌شده‌ها'))),
-                        const PopupMenuItem(value: 'star', child: ListTile(dense: true, leading: Icon(Icons.star_rounded, color: Color(0xFFE0A526)), title: Text('افزودن به علاقه‌مندی‌ها'))),
-                        const PopupMenuItem(value: 'unstar', child: ListTile(dense: true, leading: Icon(Icons.star_border_rounded), title: Text('برداشتن از علاقه‌مندی‌ها'))),
+                        const PopupMenuItem(value: 'star', child: ListTile(dense: true, leading: Icon(Icons.star_rounded, color: Color(0xFFE0A526)), title: Text('افزودن به برگزیده‌ها'))),
+                        const PopupMenuItem(value: 'unstar', child: ListTile(dense: true, leading: Icon(Icons.star_border_rounded), title: Text('برداشتن از برگزیده‌ها'))),
                         if (groupFilter != null)
                           const PopupMenuItem(value: 'ungroup', child: ListTile(dense: true, leading: Icon(Icons.group_remove_outlined), title: Text('برداشتن از این گروه'))),
                         const PopupMenuItem(value: 'share', child: ListTile(dense: true, leading: Icon(Icons.share_rounded), title: Text('ارسال کارت ویزیت'))),
@@ -375,7 +380,7 @@ class _ContactsScreenState extends State<ContactsScreen> with WidgetsBindingObse
                             padding: const EdgeInsetsDirectional.only(end: 6),
                             child: ChoiceChip(
                               avatar: const Icon(Icons.star_rounded, size: 18, color: Color(0xFFE0A526)),
-                              label: Text('علاقه‌مندی‌ها ${Jalali.digits(contacts.favoritesCount)}'),
+                              label: Text('برگزیده‌ها ${Jalali.digits(contacts.favoritesCount)}'),
                               selected: favorites,
                               onSelected: (v) => setState(() {
                                 favorites = v;
@@ -439,14 +444,14 @@ class _ContactsScreenState extends State<ContactsScreen> with WidgetsBindingObse
                         itemCount: list.length,
                         itemBuilder: (context, i) {
                           final c = list[i];
-                          final header = i == 0 || list[i - 1].initial != c.initial;
+                          final header = i == 0 || _section(list[i - 1]) != _section(c);
                           final groups = contacts.groupsOf(c);
                           final isSelected = selected.contains(c.id);
                           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            if (header && query.isEmpty && sort < 2)
+                            if (header && query.isEmpty && sort < 3)
                               Padding(
                                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
-                                child: Text(c.initial, style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w900)),
+                                child: Text(_section(c), style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w900)),
                               ),
                             ListTile(
                               selected: isSelected,
@@ -527,7 +532,7 @@ class _StatsStrip extends StatelessWidget {
       child: Row(children: [
         box('مخاطب', Jalali.digits(contacts.contacts.length), Icons.contacts_rounded, const [Color(0xFF087F81), Color(0xFF12444C)]),
         const SizedBox(width: 8),
-        box('علاقه‌مندی', Jalali.digits(contacts.favoritesCount), Icons.star_rounded, const [Color(0xFFE0A526), Color(0xFFA17A37)]),
+        box('برگزیده', Jalali.digits(contacts.favoritesCount), Icons.star_rounded, const [Color(0xFFE0A526), Color(0xFFA17A37)]),
         const SizedBox(width: 8),
         box('تکراری', Jalali.digits(dup), Icons.copy_all_rounded, const [Color(0xFF75539A), Color(0xFF3F3A88)], onTap: onTools),
         const SizedBox(width: 8),

@@ -46,12 +46,14 @@ class ContactsChannel(private val activity: Activity, messenger: BinaryMessenger
     private val main = Handler(Looper.getMainLooper())
     private var pending: MethodChannel.Result? = null
     private var pendingBytes: ByteArray? = null
+    private var cameraFile: File? = null
 
     companion object {
         const val REQ_PERMISSION = 2120
         const val REQ_PHOTO = 2121
         const val REQ_CREATE = 2122
         const val REQ_OPEN = 2123
+        const val REQ_CAMERA = 2124
     }
 
     init {
@@ -110,6 +112,7 @@ class ContactsChannel(private val activity: Activity, messenger: BinaryMessenger
             "xlsxRead" -> background(result) { Xlsx.read(call.argument<ByteArray>("bytes") ?: ByteArray(0)) }
             "pickPhoto" -> startForResult(result,
                 Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), REQ_PHOTO)
+            "takePhoto" -> takePhoto(result)
             "saveFile" -> {
                 pendingBytes = call.argument<ByteArray>("bytes")
                 startForResult(result, Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -319,6 +322,39 @@ class ContactsChannel(private val activity: Activity, messenger: BinaryMessenger
         return true
     }
 
+    /** The phone's own camera app takes the picture, so PayamYar needs no camera permission. */
+    private fun takePhoto(result: MethodChannel.Result) {
+        val (file, uri) = try {
+            val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
+            val target = File(dir, "report-camera.jpg").apply { delete() }
+            target to FileProvider.getUriForFile(activity, activity.packageName + ".updates", target)
+        } catch (_: Exception) {
+            result.error("CONTACTS", "دوربین باز نشد.", null)
+            return
+        }
+        cameraFile = file
+        val write = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        startForResult(result, Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+            .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(write).apply { clipData = android.content.ClipData.newRawUri("", uri) }, REQ_CAMERA)
+    }
+
+    /** Re-encoding drops the camera's rotation mark, so the pixels are turned first. */
+    private fun upright(bytes: ByteArray, bitmap: Bitmap): Bitmap {
+        val degrees = try {
+            when (android.media.ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } catch (_: Exception) { 0f }
+        if (degrees == 0f) return bitmap
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height,
+            android.graphics.Matrix().apply { postRotate(degrees) }, true)
+    }
+
     private fun shrink(bytes: ByteArray, max: Int): ByteArray {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -328,7 +364,7 @@ class ContactsChannel(private val activity: Activity, messenger: BinaryMessenger
             ?: return bytes
         val scale = minOf(1f, max.toFloat() / maxOf(bitmap.width, bitmap.height))
         val out = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt(), (bitmap.height * scale).toInt(), true) else bitmap
-        return ByteArrayOutputStream().use { s -> out.compress(Bitmap.CompressFormat.JPEG, 88, s); s.toByteArray() }
+        return ByteArrayOutputStream().use { s -> upright(bytes, out).compress(Bitmap.CompressFormat.JPEG, 88, s); s.toByteArray() }
     }
 
     /** Hands a VCF file to the phone's own Contacts app, which imports it with its usual screen. */
@@ -371,9 +407,25 @@ class ContactsChannel(private val activity: Activity, messenger: BinaryMessenger
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode !in REQ_PHOTO..REQ_OPEN) return false
+        if (requestCode !in REQ_PHOTO..REQ_CAMERA) return false
         val r = pending ?: return true
         pending = null
+        if (requestCode == REQ_CAMERA) {
+            val file = cameraFile
+            cameraFile = null
+            if (resultCode != Activity.RESULT_OK || file == null) { file?.delete(); r.success(null); return true }
+            worker.execute {
+                try {
+                    val value = file.inputStream().use { Xlsx.readLimited(it, 40L * 1024 * 1024) }
+                    check(value.isNotEmpty()) { "عکسی از دوربین دریافت نشد." }
+                    val small = shrink(value, 1280)
+                    main.post { r.success(small) }
+                } catch (e: Exception) {
+                    main.post { r.error("CONTACTS", e.message ?: "خواندن عکس دوربین انجام نشد.", null) }
+                } finally { file.delete() }
+            }
+            return true
+        }
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) { r.success(null); pendingBytes = null; return true }
         worker.execute {
