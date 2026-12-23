@@ -126,7 +126,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('هنر مردمی'), findsOneWidget);
     expect(find.byType(FilterChip), findsNothing);
-    await tester.pageBack();
+    await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('رفتن به حالت کامل'));
     await tester.pumpAndSettle();
@@ -142,6 +142,11 @@ void main() {
     await tester.pumpWidget(const PayamYar());
     await tester.pumpAndSettle();
     expect(find.text('کدهای تأیید'), findsNothing);
+    // The chips scroll sideways; the last ones can start outside a narrow screen.
+    await tester.scrollUntilVisible(find.text('دسته‌ها'), 80, scrollable: find.descendant(
+      of: find.byWidgetPredicate((w) => w is ListView && w.scrollDirection == Axis.horizontal),
+      matching: find.byType(Scrollable)).first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('دسته‌ها'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('همهٔ دسته‌ها'));
