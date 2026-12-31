@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -211,6 +212,39 @@ class CityReportService {
   static String newRequestId() {
     final random = Random.secure();
     return List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  static String smsProof(String secret) => sha256.convert(utf8.encode(secret)).toString();
+  static String smsKey(String proof) => 'py_${proof.substring(0, 24)}';
+
+  static Future<SavedCityReport?> smsStatus(String proof, DateTime date, String body) async {
+    final c = http.Client();
+    SavedCityReport? cached;
+    try {
+      final name = smsKey(proof);
+      final secret = await Vault.get(name);
+      if (secret == null || smsProof(secret) != proof) return null;
+      cached = SavedCityReport.decode(await Vault.get('r$name') ?? '');
+      if (cached == null) {
+        final res = await c.post(base.resolve('sms-receipt'),
+          headers: {'X-PayamYar-Report': secret}).timeout(const Duration(seconds: 8));
+        if (res.statusCode != 200) return null;
+        final code = (jsonDecode(res.body) as Map)['code'].toString();
+        if (!isCode(code)) return null;
+        cached = SavedCityReport(code: code, date: date, text: body,
+          category: CityReportText(body).field('نوع'));
+      }
+      await Vault.put(_secretName(cached.code), secret);
+      final fresh = await _status(cached, c);
+      if (fresh.encode() != cached.encode() || await Vault.get('r$name') == null) {
+        await Vault.put('r$name', fresh.encode());
+      }
+      return fresh;
+    } catch (_) {
+      return cached;
+    } finally {
+      c.close();
+    }
   }
 
   static bool isJpeg(Uint8List bytes) =>
