@@ -35,7 +35,7 @@ class ToolsScreen extends StatelessWidget {
         SettingsGroup(title: 'پیام‌ها', children: [
           if(store.android) SettingsTile(icon:Icons.shield_outlined,color:teal,title:'حریم خصوصی و پاسخ خودکار',
             subtitle:'پوشه خصوصی، بازیابی حذف‌شده‌ها و پاسخ یک‌باره',onTap:()=>open(LocalTools(store:store))),
-          SettingsTile(icon: Icons.outbox_rounded, color: const Color(0xFFC0583B), title: 'مدیریت ارسال',
+          SettingsTile(icon: Icons.outbox_rounded, color: const Color(0xFFC0583B), title: 'پیام‌های ارسال‌نشده',
             subtitle: failed == 0 ? 'صف، زمان‌بندی و ارسال‌نشده‌ها' : '${Jalali.digits(failed)} پیام برای بررسی',
             onTap: () => open(Outbox(store: store))),
           for (final (kind, icon) in const [
