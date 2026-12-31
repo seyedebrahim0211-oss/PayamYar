@@ -26,10 +26,10 @@ class _LocalToolsState extends State<LocalTools> with WidgetsBindingObserver {
   Future<void> load() async {
     final active=await Vault.get('bin4');
     final setting=jsonDecode(await Vault.get('away4')??'{}') as Map;
-    if(mounted) setState((){
+    if(mounted) { setState((){
       bin=active=='on';
       away=(setting['until']??0)>DateTime.now().millisecondsSinceEpoch?'فعال برای ${setting['phone']}':'غیرفعال';
-    });
+    }); }
   }
   @override
   void didChangeAppLifecycleState(AppLifecycleState state){

@@ -57,6 +57,10 @@ open class MainActivity : FlutterFragmentActivity() {
     @Volatile private var resumeGeneration = 0
     private var indexedGeneration = -1
     private var observing = false
+    @Volatile private var lastBio4 = 0L
+    private fun needBio4() {
+        check(lastBio4 > 0 && android.os.SystemClock.elapsedRealtime()-lastBio4 in 0L..120000L)
+    }
     private var voiceResult: MethodChannel.Result? = null
     private var contactResult: MethodChannel.Result? = null
     private var permissionResult: MethodChannel.Result? = null
@@ -135,6 +139,7 @@ open class MainActivity : FlutterFragmentActivity() {
             if (finished) return
             finished = true
             activePrompt = null
+            lastBio4 = if(ok) android.os.SystemClock.elapsedRealtime() else 0L
             result.success(ok)
         }
         val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this),
@@ -528,9 +533,9 @@ open class MainActivity : FlutterFragmentActivity() {
                                 }
                             }
                             "cityClear" -> { android.util.AtomicFile(java.io.File(noBackupFilesDir,"city4")).delete();true }
-                            "boxList" -> LocalBox.list(this,call.argument<Boolean>("private")==true)
-                            "boxRestore" -> LocalBox.restore(this,call.argument<String>("key").orEmpty())
-                            "boxMove" -> LocalBox.move(this,call.argument<Number>("id")!!.toLong(),true)
+                            "boxList" -> { val safe=call.argument<Boolean>("private")==true; if(safe)needBio4(); LocalBox.list(this,safe) }
+                            "boxRestore" -> { val key=call.argument<String>("key").orEmpty(); if(key.startsWith("safe_"))needBio4(); LocalBox.restore(this,key) }
+                            "boxMove" -> { needBio4();LocalBox.move(this,call.argument<Number>("id")!!.toLong(),true) }
                             "cityNotice" -> { SmsCore.notify(this,4137,"پیام‌یار ۱۳۷","وضعیت گزارش شما تغییر کرد. گزارش‌های من را ببینید.");true }
                             "readMessages" -> SmsCore.read(this, call.argument<Int>("limit") ?: 300)
                             "resolveSendSim" -> SmsCore.resolveSubscription(this, call.argument<Int>("sim") ?: -1)
