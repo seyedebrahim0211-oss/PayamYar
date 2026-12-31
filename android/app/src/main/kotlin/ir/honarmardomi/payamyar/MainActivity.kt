@@ -198,6 +198,7 @@ open class MainActivity : FlutterFragmentActivity() {
                         } catch(_:Exception){voiceResult=null;result.success(null)}
                     }
                 }
+                "deviceName" -> result.success(android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL)
                 "authenticate" -> authenticate(result)
                 "pickContact" -> {
                     if (contactResult != null) result.error("BUSY", "Contact picker is already open", null)
@@ -583,7 +584,7 @@ open class MainActivity : FlutterFragmentActivity() {
                             "queueSms" -> SmsCore.queue(this, call.argument<String>("to").orEmpty(),
                                 call.argument<String>("body").orEmpty(), call.argument<Int>("subscriptionId") ?: -1,
                                 (call.argument<Number>("delayMs")?.toLong() ?: 5000L), call.argument<Boolean>("group") == true,
-                                call.argument<Number>("groupTime")?.toLong())
+                                call.argument<Number>("groupTime")?.toLong(),call.argument<Boolean>("scheduled")==true)
                             "cancelSms" -> SmsCore.cancel(this, call.argument<String>("requestId").orEmpty())
                             "sendStates" -> call.argument<List<String>>("ids").orEmpty()
                                 .take(500).associateWith { SmsCore.status(this, it) }

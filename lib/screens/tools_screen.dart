@@ -1,3 +1,4 @@
+import 'writing_options.dart';
 import 'package:flutter/material.dart';
 import '../app_settings.dart';
 import '../app_store.dart';
@@ -38,7 +39,7 @@ class ToolsScreen extends StatelessWidget {
             subtitle: failed == 0 ? 'موردی نیست' : '${Jalali.digits(failed)} پیام برای بررسی',
             onTap: () => open(FailedMessagesScreen(store: store))),
           for (final (kind, icon) in const [
-            (CollectionKind.search, Icons.manage_search_rounded), (CollectionKind.codes, Icons.password_rounded),
+            (CollectionKind.search, Icons.manage_search_rounded), (CollectionKind.spam,Icons.shield_outlined), (CollectionKind.codes, Icons.password_rounded),
             (CollectionKind.starred, Icons.star_outline_rounded), (CollectionKind.cleanup, Icons.cleaning_services_outlined),
           ])
             SettingsTile(icon: icon, color: teal, title: kind.title,
@@ -56,6 +57,7 @@ class ToolsScreen extends StatelessWidget {
               onTap: SmsBridge.manageBlocked),
         ]),
         SettingsGroup(title: 'نوشتن و مناسبت', children: [
+          const DailyWord(),
           SettingsTile(icon: Icons.bolt_rounded, color: brown, title: 'پیام‌های آماده', onTap: () async {
             final text = await showTemplatesSheet(context, store);
             if (text != null && context.mounted) open(ComposeScreen(store: store, initialBody: text));

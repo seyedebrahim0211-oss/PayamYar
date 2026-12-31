@@ -1,3 +1,4 @@
+import 'writing_options.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../app_store.dart';
@@ -10,6 +11,7 @@ import 'conversation_screen.dart';
 import 'widgets.dart';
 
 enum CollectionKind {
+  spam('مزاحم‌ها'),
   search('جست‌وجوی پیشرفته'), codes('کدهای تأیید'), starred('پیام‌های ستاره‌دار'), cleanup('پاک‌سازی پیشنهادی');
   const CollectionKind(this.title);
   final String title;
@@ -31,6 +33,8 @@ class _MessageCollectionState extends State<MessageCollection> {
   String query = '';
   bool linksOnly = false, amountsOnly = false, scanning = true, deleting = false;
   MessageCategory? category;
+  int sim=0;
+  bool? outgoing;
   DateTimeRange? period;
   int generation = 0;
   Timer? timer;
@@ -87,6 +91,9 @@ class _MessageCollectionState extends State<MessageCollection> {
               !(m.read && age >= const Duration(days: 30) && MessageLogic.category(m) == MessageCategory.advertising)) { continue; }
         } else if (!otp) { continue; }
       }
+      if(widget.kind==CollectionKind.spam&&(m.outgoing||!MessageRules.matches(m.sender,m.body)))continue;
+      if(sim!=0&&m.simSlot!=sim)continue;
+      if(outgoing!=null&&m.outgoing!=outgoing)continue;
       if (period != null && (m.date.isBefore(period!.start) || !m.date.isBefore(until!))) continue;
       if (category != null && MessageLogic.category(m) != category) continue;
       if (linksOnly && !_link.hasMatch(m.body)) continue;
@@ -181,6 +188,8 @@ class _MessageCollectionState extends State<MessageCollection> {
             final range = await showDateRangePicker(context: context, firstDate: DateTime(1970), lastDate: DateTime.now());
             if (range != null && mounted) { period = range; _schedule(); }
           }),
+          for(final n in [1,2])FilterChip(label:Text('سیم '+Jalali.digits(n)),selected:sim==n,onSelected:(v){sim=v?n:0;_schedule();}),
+          for(final out in [false,true])FilterChip(label:Text(out?'ارسالی':'دریافتی'),selected:outgoing==out,onSelected:(v){outgoing=v?out:null;_schedule();}),
           for (final c in MessageCategory.values)
             FilterChip(label: Text(categoryName(c)), selected: category == c,
               onSelected: (v) { category = v ? c : null; _schedule(); })
@@ -192,10 +201,10 @@ class _MessageCollectionState extends State<MessageCollection> {
           Expanded(child: Text(scanning ? 'در حال جست‌وجو…'
               : 'تعداد نتایج: ${Jalali.digits(rows.length)}',
               style: Theme.of(context).textTheme.labelLarge)),
-          if (query.isNotEmpty || linksOnly || amountsOnly || category != null || period != null)
+          if (sim!=0||outgoing!=null||query.isNotEmpty || linksOnly || amountsOnly || category != null || period != null)
             TextButton.icon(onPressed: () {
               FocusManager.instance.primaryFocus?.unfocus();
-              _searchText.clear(); query = ''; linksOnly = false; amountsOnly = false;
+              sim=0;outgoing=null;_searchText.clear(); query = ''; linksOnly = false; amountsOnly = false;
               category = null; period = null;
               _schedule();
             }, icon: const Icon(Icons.restart_alt_rounded, size: 18),

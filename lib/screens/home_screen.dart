@@ -1,3 +1,4 @@
+import 'writing_options.dart';
 import 'dart:async' show Timer, unawaited;
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
@@ -734,14 +735,18 @@ class _ConversationsPageState extends State<ConversationsPage> {
                     if (!widget.settings.swipeRows) return tile;
                     final right = Directionality.of(context) == TextDirection.rtl
                         ? DismissDirection.endToStart : DismissDirection.startToEnd;
+                    IconData gesture(String action)=>switch(action){
+                      'سنجاق'=>Icons.push_pin_outlined,'خوانده‌شده'=>Icons.mark_email_read,'بایگانی'=>Icons.archive,_=>Icons.block};
                     return Dismissible(key: ValueKey('swipe-${store.key(c.address)}'),
-                      background: const ColoredBox(color: Color(0xff135956), child: Align(
-                        alignment: AlignmentDirectional.centerStart, child: Padding(padding: EdgeInsets.all(16), child: Icon(Icons.mark_email_read, color: Colors.white)))),
-                      secondaryBackground: const ColoredBox(color: Color(0xff135956), child: Align(
-                        alignment: AlignmentDirectional.centerEnd, child: Padding(padding: EdgeInsets.all(16), child: Icon(Icons.archive, color: Colors.white)))),
+                      background: ColoredBox(color: Color(0xff135956), child: Align(
+                        alignment: AlignmentDirectional.centerStart, child: Padding(padding: const EdgeInsets.all(16), child: Icon(gesture(right==DismissDirection.startToEnd?DialectPrefs.right:DialectPrefs.left), color: Colors.white)))),
+                      secondaryBackground: ColoredBox(color: Color(0xff135956), child: Align(
+                        alignment: AlignmentDirectional.centerEnd, child: Padding(padding: const EdgeInsets.all(16), child: Icon(gesture(right==DismissDirection.endToStart?DialectPrefs.right:DialectPrefs.left), color: Colors.white)))),
                       confirmDismiss: (direction) async {
-                        if (direction == right) { store.toggleArchive(c.address); }
-                        else { await store.markRead(c); }
+                        final action=direction==right?DialectPrefs.right:DialectPrefs.left;
+                        if(action=='بایگانی'){store.toggleArchive(c.address);}
+                        if(action=='سنجاق'){store.togglePin(c.address);}
+                        if(action=='خوانده‌شده'){await store.markRead(c);}
                         return false;
                       }, child: tile);
                   },

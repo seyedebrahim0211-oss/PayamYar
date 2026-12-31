@@ -1,3 +1,4 @@
+import '../security/vault.dart';
 import 'dart:convert' show jsonDecode;
 import 'dart:async' show Timer, unawaited;
 import 'chat_image_frame.dart';
@@ -28,6 +29,8 @@ import 'home_screen.dart';
 import 'widgets.dart';
 import 'message_interactions.dart';
 import 'share_contact_sms.dart';
+import 'writing_options.dart';
+part 'dialect_hints.dart';
 
 class ConversationScreen extends StatefulWidget {
   final AppStore store;
@@ -428,9 +431,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             title: Text('حذف پیام', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
             onTap: () async {
               Navigator.pop(ctx);
+              final bin=await Vault.get('bin4')=='on';
+              if(!mounted)return;
               final ok = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
                 title: const Text('حذف پیام؟'),
-                content: const Text('این پیام برای همیشه از گوشی حذف می‌شود.'),
+                content: Text(bin?'پیام به سطل زباله رمزدار می‌رود و تا ۳۰ روز قابل بازیابی است.':'سطل زباله غیرفعال است. این پیام برای همیشه حذف می‌شود.'),
                 actions: [
                   TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('انصراف')),
                   // Destructive action is tinted with the error color.
@@ -1028,7 +1033,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             valueListenable: input,
             builder: (context, value, _) => value.text.isEmpty
                 ? const SizedBox.shrink()
-                : Padding(padding: const EdgeInsets.only(bottom: 3), child: SmsCounter(text: settings.withSignature(value.text)))),
+                : Padding(padding: const EdgeInsets.only(bottom: 3), child: SmsCounter(text: settings.withSignature(value.text),price:settings.smsPrice))),
           ChatDialectHints(controller: input),
           // Send button on the right edge (LTR order for this row only; the composer stays RTL).
           Row(textDirection: TextDirection.ltr, crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -1284,8 +1289,9 @@ class _Bubble extends StatelessWidget {
 }
 
 /// Reverse lookup uses only the bundled dictionary. Never send drafts to a server.
-class ChatDialectHints extends StatelessWidget {
-  const ChatDialectHints({super.key, required this.controller});
+class ChatDialectHints extends StatefulWidget {
+  const ChatDialectHints({super.key, required this.controller,this.onEdit});
+  final VoidCallback? onEdit;
   final TextEditingController controller;
 
   static final _marks = RegExp(r'[\u064B-\u065F\u0670\u0640\u200C\u200D]');
@@ -1323,66 +1329,6 @@ class ChatDialectHints extends StatelessWidget {
     return List<String>.unmodifiable(index[_key(text)] ?? const <String>[]);
   }
 
-  static TextRange? _target(TextEditingValue v) {
-    final s = v.selection;
-    if (!s.isValid || s.end > v.text.length) return null;
-    if (!s.isCollapsed) return TextRange(start: s.start, end: s.end);
-    final text = v.text;
-    var at = s.start;
-    while (at > 0 && RegExp(r'[ \t]').hasMatch(text[at - 1])) {
-      at--;
-    }
-    if (at == 0) return null;
-    var start = at, end = at;
-    while (start > 0 && _word.hasMatch(text[start - 1])) {
-      start--;
-    }
-    while (end < text.length && _word.hasMatch(text[end])) {
-      end++;
-    }
-    if (start == end || end - start > 42) return null;
-    if (start > 0 && RegExp(r'[a-zA-Z0-9۰-۹٠-٩@#/_]').hasMatch(text[start - 1])) return null;
-    if (end < text.length && RegExp(r'[a-zA-Z0-9۰-۹٠-٩_/]').hasMatch(text[end])) return null;
-    return TextRange(start: start, end: end);
-  }
-
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<TextEditingValue>(
-    valueListenable: controller,
-    builder: (context, v, _) {
-      final range = _target(v);
-      if (range == null) return const SizedBox.shrink();
-      final source = range.textInside(v.text);
-      final lookup = _key(source);
-      if (lookup.length < 2 || lookup.length > 40) return const SizedBox.shrink();
-      return FutureBuilder<Map<String, List<String>>>(
-        initialData: _ready,
-        future: _dictionary,
-        builder: (context, snapshot) {
-          final options = snapshot.data?[lookup];
-          if (options == null || options.isEmpty) return const SizedBox.shrink();
-          return SizedBox(height: 48, child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            children: [
-              Center(child: Text('بشرویه‌ایِ «$source»', style: Theme.of(context).textTheme.labelMedium)),
-              for (final local in options)
-                Padding(padding: const EdgeInsetsDirectional.only(start: 6),
-                  child: ActionChip(
-                    label: Text(local, style: const TextStyle(fontSize: 16, height: 1.5)),
-                    tooltip: 'جایگزینی «$source» با «$local»',
-                    onPressed: v.text.length - source.length + local.length > 2000 ? null : () {
-                      if (controller.value != v) return;
-                      controller.value = TextEditingValue(
-                        text: v.text.replaceRange(range.start, range.end, local),
-                        selection: TextSelection.collapsed(offset: range.start + local.length),
-                      );
-                    },
-                  )),
-            ],
-          ));
-        },
-      );
-    },
-  );
+  State<ChatDialectHints> createState()=>_Hints();
 }

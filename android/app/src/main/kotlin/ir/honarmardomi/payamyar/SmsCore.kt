@@ -209,7 +209,7 @@ object SmsCore {
         return rows.map { it?.first ?: "" }
     }
 
-    @Synchronized fun queue(c: Context, address: String, body: String, sim: Int, delayMs: Long = 5000, group: Boolean = false, groupTime: Long? = null): String {
+    @Synchronized fun queue(c: Context, address: String, body: String, sim: Int, delayMs: Long = 5000, group: Boolean = false, groupTime: Long? = null, scheduled:Boolean=false): String {
         requireDefault(c)
         require(delayMs in 0L..(30L * 24 * 60 * 60 * 1000)) { "زمان ارسال باید حداکثر ۳۰ روز آینده باشد." }
         val to = cleanNumber(address)
@@ -219,7 +219,7 @@ object SmsCore {
         val subscriptionId = resolveSubscription(c, sim)
         val id = UUID.randomUUID().toString()
         val item = JSONObject().put("to", to).put("body", body).put("sim", subscriptionId)
-            .put("due", System.currentTimeMillis() + delayMs).put("scheduled", delayMs > 10000)
+            .put("due", System.currentTimeMillis() + delayMs).put("scheduled", scheduled || delayMs > 10000)
         if (groupTime != null) item.put("groupTime", groupTime)
         val grouped = group
         if (grouped) beginRunIfIdle(prefs(c))
@@ -952,9 +952,26 @@ object SmsCore {
             })
             check(uri != null)
             runCatching { InboxWidget.refresh(c) }
-            Notifier.incoming(c, address, contactName(c, address), body, item.getLong("received"))
+            if (!quietRule(c,address,body)) {
+                Notifier.incoming(c, address, contactName(c, address), body, item.getLong("received"))
+            }
         }
     }
+    private fun quietRule(c: Context,address: String,body: String): Boolean = runCatching {
+        val rules = JSONObject(SecureVault.get(c,"rules5") ?: return false)
+        fun norm(s:String) = s.lowercase().replace('ي','ی').replace('ك','ک').replace("‌","")
+        fun number(s:String) = norm(s).replace(Regex("""[\s()-]"""),"")
+            .replaceFirst(Regex("""^(?:\+98|0098)(?=9)"""),"0")
+        val trusted = rules.getJSONArray("trusted")
+        val keywords = rules.getJSONArray("keywords")
+        val text = norm(body)
+        (0 until trusted.length()).none { number(trusted.getString(it)) == number(address) } &&
+            (0 until keywords.length()).any {
+                val key = norm(keywords.getString(it))
+                key.isNotEmpty() && text.contains(key)
+            }
+    }.getOrDefault(false)
+
     /** Separate from the send lock: opening the inbox never waits for the send queue. */
     private val incomingLock = Any()
     fun drainIncoming(c: Context): Unit = synchronized(incomingLock) {

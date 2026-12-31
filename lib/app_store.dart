@@ -974,10 +974,10 @@ class AppStore extends ChangeNotifier {
         onNotice?.call('زمان ارسال را بین ۵ ثانیه تا ۳۰ روز آینده تنظیم کنید.');
         return null;
       }
-      final id = await SmsBridge.queue(target, text, sendSim, delay: delay, group: groupSim != null, groupTime: groupTime);
+      final id = await SmsBridge.queue(target, text, sendSim, scheduled: scheduledAt!=null, delay: delay, group: groupSim != null, groupTime: groupTime);
       final pending = PendingSend(id, target, text, now.add(delay),
           scheduled: scheduledAt != null, window: delay);
-      pendingSends.add(pending);
+      if(!pendingSends.any((p)=>p.id==id))pendingSends.add(pending);
       if (!silent) notifyListeners();
       _scheduleSendPoll();
       return pending;
@@ -1096,8 +1096,10 @@ class AppStore extends ChangeNotifier {
     final next = pendingSends.map((p) => p.deadline).reduce((a, b) => a.isBefore(b) ? a : b);
     final wait = next.difference(DateTime.now());
     // A newly queued short send can precede a previously scheduled send.
+    final age=DateTime.now().difference(next);
     final minimumPoll = pendingSends.length > 20
-        ? const Duration(seconds: 6) : const Duration(seconds: 2);
+        ? const Duration(seconds: 6) : age.inSeconds<3
+          ? const Duration(milliseconds: 350) : const Duration(seconds: 2);
     final duration = wait > minimumPoll ? wait : minimumPoll;
     final requestedAt = DateTime.now().add(duration);
     // Hundreds of contacts should not cancel/recreate a status timer for each
@@ -1130,10 +1132,15 @@ class AppStore extends ChangeNotifier {
               now.difference(pending.deadline) < const Duration(minutes: 2))) {
             continue;
           }
-          if (state == null || !pendingSends.remove(pending)) continue;
+          if(state==null && now.difference(pending.deadline)<const Duration(minutes:2))continue;
+          if (!pendingSends.remove(pending)) continue;
           changed = true;
           if (pending.bulk) continue; // Shown by the queue card and one summary notification.
-          if (state.startsWith('send_failed')) {
+          if(state==null||['send_unconfirmed','unknown','pending'].contains(state)){
+            onNotice?.call('وضعیت ارسال مشخص نیست. پیش از تلاش دوباره، گفتگو را بررسی کنید.');
+          }else if(state=='queue_unreadable'||state=='cancelled_after_restart'){
+            onNotice?.call('بازیابی پیام از صف ممکن نشد. وضعیت ارسال را بررسی کنید.');
+          }else if (state.startsWith('send_failed')) {
             onNotice?.call('ارسال به ${pending.to} انجام نشد: ${state.split(':').skip(1).join(':')}');
           } else if (state == 'delivery_failed') {
             onNotice?.call('تحویل پیام به ${pending.to} ناموفق بود.');

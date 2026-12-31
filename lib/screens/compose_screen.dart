@@ -528,6 +528,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     }
     if (!mounted) return;
     setState(() { sending = false; });
+    if(body.text.trim()!=text){store.onNotice?.call("متن تازه حفظ شد.");return;}
     if (targets.length == 1 && failed.isEmpty) {
       final address = targets.single;
       to.clear();
@@ -775,8 +776,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
           ),
           const SizedBox(height: 18),
 
+          ChatDialectHints(controller:body,onEdit:(){_saveDraft();setState((){});}),
           TextField(
             controller: body,
+            readOnly:sending,
             onChanged: (_) { _saveDraft(); setState(() {}); },
             maxLength: 2000,
             minLines: 4,

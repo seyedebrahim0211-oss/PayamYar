@@ -6,6 +6,8 @@ import '../app_channel.dart';
 import '../security/app_lock.dart';
 import '../sms_panel/admin_panel_screen.dart';
 import '../app_settings.dart';
+import 'writing_options.dart';
+import 'staff_desk.dart';
 import '../app_store.dart';
 import '../brand_mark.dart';
 import '../chat_theme.dart';
@@ -153,6 +155,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ]),
             const SizedBox(height: 14),
             SettingsGroup(children: [
+              SettingsTile(icon:Icons.tune,color:Theme.of(context).colorScheme.primary,title:'نوشتن و رفتار گفتگوها',subtitle:'گویش، فیلتر مزاحم‌ها و حرکت دست',onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>const WritingOptions()))),
+              SettingsTile(icon:Icons.badge_outlined,color:Theme.of(context).colorScheme.primary,title:'ورود کارکنان ۱۳۷',onTap:()=>openStaff(context)),
               SettingsTile(icon: Icons.send_rounded, color: const Color(0xFF087F81),
                 title: 'پیامک و ارسال', subtitle: '$delay • ${feedback[settings.sentFeedback]}',
                 onTap: () => _open(SendingSettingsPage(store: store, settings: settings))),

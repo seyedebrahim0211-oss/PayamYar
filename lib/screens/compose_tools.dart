@@ -8,13 +8,14 @@ import '../text_polish.dart';
 /// "۴۵ نویسه مانده • ۲ پیامک" under a message field.
 class SmsCounter extends StatelessWidget {
   final String text;
-  const SmsCounter({super.key, required this.text});
+  final double price;
+  const SmsCounter({super.key, required this.text,this.price=0});
   @override
   Widget build(BuildContext context) {
     if (text.isEmpty) return const SizedBox.shrink();
     final info = TextPolish.smsParts(text);
     final scheme = Theme.of(context).colorScheme;
-    return Text('${Jalali.digits(info.remaining)} نویسه مانده • ${Jalali.digits(info.parts)} پیامک',
+    return Text('${Jalali.digits(info.remaining)} نویسه مانده • ${Jalali.digits(info.parts)} پیامک' + (price>0?' • حدود '+Jalali.digits((info.parts*price).round())+' تومان':''),
       style: TextStyle(fontSize: 11, color: info.parts > 3 ? scheme.error : scheme.onSurfaceVariant));
   }
 }
