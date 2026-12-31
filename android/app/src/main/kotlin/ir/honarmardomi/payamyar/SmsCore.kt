@@ -987,16 +987,18 @@ object SmsCore {
         try { output.write(ciphertext.toByteArray(Charsets.UTF_8)); file.finishWrite(output) }
         catch (e: Exception) { file.failWrite(output); throw e }
         drainIncoming(c)
+        runCatching { LocalBox.reply(c,item.getString("address"),item.optInt("sim",-1)) }
         if (hasPendingIncoming(c)) scheduleDrain(c, 60_000)
     }
     fun mutate(c: Context, ids: List<Number>, delete: Boolean): Int {
         check(isDefault(c)) { "ابتدا پیام‌یار را پیامک‌رسان پیش‌فرض کنید." }
         require(ids.size <= 500)
+        val bin = delete && SecureVault.get(c,"bin4")=="on"
         var affected = 0
         ids.forEach { id ->
             require(id.toLong() > 0)
             val uri = ContentUris.withAppendedId(Telephony.Sms.CONTENT_URI, id.toLong())
-            affected += if (delete) c.contentResolver.delete(uri, null, null) else c.contentResolver.update(uri,
+            affected += if (bin) { check(LocalBox.move(c,id.toLong(),false)); 1 } else if (delete) c.contentResolver.delete(uri, null, null) else c.contentResolver.update(uri,
                 ContentValues().apply { put("read", 1); put("seen", 1) }, null, null)
         }
         runCatching { InboxWidget.refresh(c) }

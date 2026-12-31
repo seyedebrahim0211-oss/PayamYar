@@ -57,6 +57,7 @@ open class MainActivity : FlutterFragmentActivity() {
     @Volatile private var resumeGeneration = 0
     private var indexedGeneration = -1
     private var observing = false
+    private var voiceResult: MethodChannel.Result? = null
     private var contactResult: MethodChannel.Result? = null
     private var permissionResult: MethodChannel.Result? = null
     private var defaultResult: MethodChannel.Result? = null
@@ -175,11 +176,23 @@ open class MainActivity : FlutterFragmentActivity() {
         // Resume only untouched persisted messages after process restart or force-stop.
         // Run off the UI thread: hundreds of encrypted queue rows can exist.
         // On its own thread: the first screen must not wait behind it on [worker].
-        Thread { runCatching { SmsCore.resume(applicationContext) } }.start()
+        Thread { runCatching { SmsCore.resume(applicationContext) };runCatching { LocalBox.sweep(applicationContext) } }.start()
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "biometricAvailable" -> result.success(BiometricManager.from(this)
                     .canAuthenticate(biometricStrength) == BiometricManager.BIOMETRIC_SUCCESS)
+                "dictate137" -> {
+                    if(voiceResult!=null) result.success(null) else {
+                        voiceResult=result
+                        try {
+                            startActivityForResult(Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE,"fa-IR")
+                                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
+                            }, 4137)
+                        } catch(_:Exception){voiceResult=null;result.success(null)}
+                    }
+                }
                 "authenticate" -> authenticate(result)
                 "pickContact" -> {
                     if (contactResult != null) result.error("BUSY", "Contact picker is already open", null)
@@ -498,6 +511,27 @@ open class MainActivity : FlutterFragmentActivity() {
                 else -> workerFor(call.method).execute {
                     try {
                         val value: Any? = when (call.method) {
+                            "citySave" -> {
+                                val f=android.util.AtomicFile(java.io.File(noBackupFilesDir,"city4"))
+                                check(!f.baseFile.exists())
+                                val data=SecureVault.encryptIncoming(call.argument<String>("value")!!).toByteArray()
+                                val out=f.startWrite()
+                                try { out.write(data);f.finishWrite(out) } catch(e:Exception){ f.failWrite(out);throw e }
+                                true
+                            }
+                            "cityRead" -> {
+                                val f=android.util.AtomicFile(java.io.File(noBackupFilesDir,"city4"))
+                                if(!f.baseFile.exists())null else {
+                                    val raw=String(f.readFully(),Charsets.UTF_8)
+                                    require(raw.startsWith("v2:"))
+                                    SecureVault.decryptQueue(raw)
+                                }
+                            }
+                            "cityClear" -> { android.util.AtomicFile(java.io.File(noBackupFilesDir,"city4")).delete();true }
+                            "boxList" -> LocalBox.list(this,call.argument<Boolean>("private")==true)
+                            "boxRestore" -> LocalBox.restore(this,call.argument<String>("key").orEmpty())
+                            "boxMove" -> LocalBox.move(this,call.argument<Number>("id")!!.toLong(),true)
+                            "cityNotice" -> { SmsCore.notify(this,4137,"پیام‌یار ۱۳۷","وضعیت گزارش شما تغییر کرد. گزارش‌های من را ببینید.");true }
                             "readMessages" -> SmsCore.read(this, call.argument<Int>("limit") ?: 300)
                             "resolveSendSim" -> SmsCore.resolveSubscription(this, call.argument<Int>("sim") ?: -1)
                             "subscriptions" -> SmsCore.subscriptions(this)
@@ -727,6 +761,11 @@ open class MainActivity : FlutterFragmentActivity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if(requestCode==4137){
+            voiceResult?.success(if(resultCode==RESULT_OK)data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() else null)
+            voiceResult=null
+            return
+        }
         if (contacts?.onActivityResult(requestCode, resultCode, data) == true) return
         if (smsBackup?.onActivityResult(requestCode, resultCode, data) == true) return
         if (requestCode == 2110) {

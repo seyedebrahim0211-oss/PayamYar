@@ -168,6 +168,29 @@ class CityReportService {
   static const _onlineKey = 'city137_online';
   static const _serverKey = 'city137_server_number';
   static const _reportsKey = 'city137_reports';
+  static const native = MethodChannel('ir.honarmardomi.payamyar/sms');
+  static bool sending = false;
+  static Future<void> queue(CityReport report,String key,Uint8List? image) async {
+    await native.invokeMethod<bool>('citySave',{'value':jsonEncode({...report.toJson(),'secret':key,
+      if(image!=null)'image':base64Encode(image)})});
+  }
+  static Future<void> retryQueue() async {
+    if(sending)return;
+    sending=true;
+    try {
+      final raw=await native.invokeMethod<String>('cityRead');
+      if(raw==null)return;
+      final data=jsonDecode(raw) as Map;
+      final report=CityReport(category:data['category'],place:data['place'],details:data['details'],
+        phone:data['phone'],name:data['name']??'',location:data['lat']==null?null:CityLocation(data['lat'],data['lng']));
+      final receipt=await submit(report,requestId:data['secret'],photo:data['image']==null?null:base64Decode(data['image']));
+      await remember(receipt.code,report.category,data['secret'],text:report.text);
+      await native.invokeMethod<bool>('cityClear');
+      await native.invokeMethod<bool>('cityNotice');
+    }catch(_){
+      // Keep the encrypted record and retry with the same receipt key.
+    }finally{sending=false;}
+  }
   static const _maxReports = 30;
   static const maxPhotoBytes = 1500 * 1024;
 
@@ -301,11 +324,11 @@ class CityReportService {
   /// Reads the current status of every open report; keeps the last known one when offline.
   static Future<List<SavedCityReport>> refreshStatuses({http.Client? client}) async {
     final list = await saved();
-    if (list.every((r) => r.settled)) return list;
+    if (list.isEmpty) return list;
     final c = client ?? http.Client();
     try {
       final fresh = await Future.wait([
-        for (final r in list) r.settled ? Future.value(r) : _status(r, c),
+        for (final r in list) _status(r, c),
       ]);
       // A report may have been filed while the statuses were loading.
       final updated = {for (final r in fresh) r.code: r};

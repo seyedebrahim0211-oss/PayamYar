@@ -11,6 +11,7 @@ import 'dialect_card.dart';
 import 'error_report_screen.dart';
 import 'failed_messages_screen.dart';
 import 'home_screen.dart';
+import 'local_tools.dart';
 import 'message_collection.dart';
 import 'settings_screen.dart';
 
@@ -31,6 +32,8 @@ class ToolsScreen extends StatelessWidget {
       appBar: AppBar(title: const Text('ابزارها')),
       body: ListView(padding: EdgeInsets.fromLTRB(16, 0, 16, 24 + MediaQuery.paddingOf(context).bottom), children: [
         SettingsGroup(title: 'پیام‌ها', children: [
+          if(store.android) SettingsTile(icon:Icons.shield_outlined,color:teal,title:'حریم خصوصی و پاسخ خودکار',
+            subtitle:'پوشه خصوصی، بازیابی حذف‌شده‌ها و پاسخ یک‌باره',onTap:()=>open(LocalTools(store:store))),
           SettingsTile(icon: Icons.outbox_rounded, color: const Color(0xFFC0583B), title: 'پیام‌های ارسال‌نشده',
             subtitle: failed == 0 ? 'موردی نیست' : '${Jalali.digits(failed)} پیام برای بررسی',
             onTap: () => open(FailedMessagesScreen(store: store))),

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'app_channel.dart';
+import 'city_report.dart';
 import 'conversation_logic.dart';
 import 'conversation_folders.dart';
 import 'finance_alerts.dart';
@@ -173,7 +174,13 @@ class AppStore extends ChangeNotifier {
     ];
   }
 
+  Timer? cityTimer;
   Future<void> init() async {
+    if(android){
+      unawaited(CityReportService.retryQueue());
+      cityTimer?.cancel();
+      cityTimer=Timer.periodic(const Duration(minutes:3),(_)=>unawaited(CityReportService.retryQueue()));
+    }
     unawaited(ChatPersonalizations.instance.load());
     final p = await SharedPreferences.getInstance();
     // Groups and folders appear when ready; the inbox never waits for them.
@@ -1151,6 +1158,7 @@ class AppStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    cityTimer?.cancel();
     _disposed = true;
     _closed = true;
     _sendPoll?.cancel();

@@ -12,6 +12,7 @@ import '../jalali.dart';
 import '../message_logic.dart';
 import '../text_polish.dart';
 import 'conversation_screen.dart';
+import 'citizen_desk.dart';
 
 const _title = 'سامانه ۱۳۷ شهرداری بشرویه';
 // White text stays readable on every point of this gradient, in light and dark mode.
@@ -155,6 +156,42 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
   /// Whether the municipality's server accepted internet reports when last asked.
   bool onlineOpen = false;
   bool online = false;
+  bool anonymous = false;
+  Future<void> services() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>CitizenDesk(support:(kind){
+      setState((){category=kind;online=true;});
+      tabs.animateTo(0);
+    })));
+    if(mounted) await _loadMine();
+  }
+  Future<void> dictate() async {
+    try{
+      final words=await CityReportService.native.invokeMethod<String>('dictate137');
+      if(!mounted)return;
+      if(words==null){_notice('تشخیص گفتار در دسترس نیست یا لغو شد.');return;}
+      final value='${details.text} $words'.trim();
+      details.text=value.substring(0,value.length.clamp(0,CityReport.maxDetails));
+    }catch(_){_notice('تشخیص گفتار در دسترس نیست.');}
+  }
+  Future<void> saveOffline() async {
+    final current=report;
+    if(current.problem!=null){_notice(current.problem!);return;}
+    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('ذخیره رمزدار و ارسال خودکار'),
+      content:const Text('یک گزارش با عکس و اطلاعات واردشده در گوشی ذخیره می‌شود. در اولین فرصت هنگام اجرای برنامه به شهرداری ارسال می‌شود.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ذخیره و ارسال خودکار'))]));
+    if(yes!=true||!mounted)return;
+    try{
+      final fingerprint='${current.toJson().values.join('\n')}\n${photo == null ? 0 : identityHashCode(photo)}';
+      await CityReportService.queue(current,_requestFor==fingerprint?_requestId:CityReportService.newRequestId(),photo);
+      if(!mounted)return;
+      setState(_clearForm);
+      _notice('گزارش در صف ارسال قرار گرفت.');
+      await CityReportService.retryQueue();
+      if(mounted)await _loadMine();
+    }catch(_){_notice('صف پر است یا ذخیره ممکن نیست. متن گزارش محفوظ است.');}
+  }
   bool busy = false;
   bool locating = false;
   bool refreshing = false;
@@ -177,7 +214,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
   String _requestFor = '';
 
   CityReport get report => CityReport(category: category, place: place.text,
-    details: details.text, phone: phone.text, name: name.text, location: location);
+    details: details.text, phone: anonymous ? '' : phone.text, name: anonymous ? '' : name.text, location: location);
 
   @override
   void initState() {
@@ -213,7 +250,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     final saved = await CityReportService.saved();
     if (!mounted) return;
     setState(() => mine = saved);
-    if (widget.store.android && (saved.any((r) => !r.settled) || widget.store.messages.any((m) => m.outgoing && _tag(m.body) != null))) await _refreshStatuses();
+    if (widget.store.android && (saved.isNotEmpty || widget.store.messages.any((m) => m.outgoing && _tag(m.body) != null))) await _refreshStatuses();
   }
 
   Future<void> _refreshStatuses() async {
@@ -230,8 +267,12 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
         if (r != null) updates[tag] = r;
       }));
       if (!mounted) return;
+      final changed=updates.entries.any((e)=>smsResults[e.key]!=null && smsResults[e.key]!.status!=e.value.status);
       smsResults.addAll(updates);
       final fresh = await CityReportService.refreshStatuses();
+      if(changed||fresh.any((r)=>mine.any((old)=>old.code==r.code&&old.status!=r.status))){
+        try{await CityReportService.native.invokeMethod<bool>('cityNotice');}catch(_){}
+      }
       if (mounted) setState(() => mine = fresh);
     } finally {
       if (mounted) setState(() => refreshing = false);
@@ -525,6 +566,15 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: SType.small, height: 1.6,
             color: online && !onlineOpen ? _tone(0) : scheme.onSurfaceVariant))),
+        if(widget.store.android) Wrap(spacing:6,children:[
+          ActionChip(avatar:const Icon(Icons.history),label:const Text('بازیابی پیامکی و گزارش‌های اطراف'),onPressed:services),
+          ActionChip(avatar:const Icon(Icons.camera_alt_outlined),label:const Text('گزارش فوری'),onPressed:busy||locating?null:()async{
+            setState((){online=true;if(category.isEmpty)category='سایر';});
+            await _pickPhoto(ContactsBridge.takePhoto);
+            if(mounted&&photo!=null&&location==null)await _locate();
+            if(mounted&&photo!=null)_notice('موضوع و توضیح را بررسی و سپس ارسال کنید.');
+          })
+        ]),
         _step('۱', 'چه مشکلی دیده‌اید؟', [_categories()]),
         _step('۲', 'کجاست؟', [
           if (location == null)
@@ -548,11 +598,16 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
           TextField(controller: details, maxLength: CityReport.maxDetails, minLines: 2, maxLines: 6,
             decoration: _box(hint: 'مثلاً چراغ معبر از دیشب خاموش است')),
           const SizedBox(height: 10),
-          TextField(controller: name, maxLength: CityReport.maxName,
+          if(widget.store.android) Wrap(children:[
+            TextButton.icon(icon:const Icon(Icons.mic_none),onPressed:busy?null:dictate,label:const Text('گفتار فارسی با سرویس گوشی')),
+            if(online) TextButton.icon(onPressed:busy?null:saveOffline,icon:const Icon(Icons.cloud_upload_outlined),label:const Text('ذخیره آفلاین و ارسال خودکار')),
+          ]),
+          if(widget.store.android) SwitchListTile(value:anonymous,title:const Text('بدون نام برای کارشناس'),subtitle:Text(online?'نام و شماره ارسال نمی‌شود.':'شماره سیم‌کارت در سامانه ثبت می‌شود.'),onChanged:busy?null:(v)=>setState(()=>anonymous=v)),
+          if(!anonymous) TextField(controller: name, maxLength: CityReport.maxName,
             decoration: _box(label: 'نام شما (اختیاری)')),
           if (online) ...[
             const SizedBox(height: 10),
-            TextField(controller: phone, keyboardType: TextInputType.phone, textDirection: TextDirection.ltr,
+            if(!anonymous) TextField(controller: phone, keyboardType: TextInputType.phone, textDirection: TextDirection.ltr,
               decoration: _box(label: 'شماره تماس برای پیگیری (اختیاری)')),
             const SizedBox(height: 10),
             Align(alignment: AlignmentDirectional.centerStart, child: photo == null
@@ -676,6 +731,11 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
             const SizedBox(height: 12),
           ],
           Wrap(spacing: 8, runSpacing: 4, children: [
+            if(widget.store.android) FilledButton.icon(icon:const Icon(Icons.timeline),label:Text(f.online==null?'بازیابی با شماره':'مراحل، گفت‌وگو و امتیاز'),onPressed:()async{
+              Navigator.pop(sheet);
+              await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>CitizenDesk(report:f.online)));
+              if(mounted)await _loadMine();
+            }),
             if (link != null) OutlinedButton.icon(icon: const Icon(Icons.map_outlined), label: const Text('دیدن روی نقشه'),
               onPressed: () => launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication)),
             if (f.online != null) OutlinedButton.icon(icon: const Icon(Icons.copy_rounded), label: const Text('کپی کد پیگیری'),
@@ -731,7 +791,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
             onPressed: () async {
               final link = Uri.https('honarmardomi.ir', '/', {'desk137': '1'});
               try {
-                if (await launchUrl(link, mode: LaunchMode.externalApplication)) return;
+                if (await launchUrl(link, mode: LaunchMode.inAppBrowserView)) return;
               } on PlatformException {
                 // A browser might not be installed on a managed device.
               }
