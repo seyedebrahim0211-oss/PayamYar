@@ -1,7 +1,7 @@
 name: payamyar
 description: Persian SMS messenger for Android
 publish_to: none
-version: 4.0.0+70
+version: 4.0.1+71
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:
@@ -35,4 +35,3 @@ flutter:
     - family: Vazirmatn
       fonts:
         - asset: assets/fonts/Vazirmatn.ttf
-
