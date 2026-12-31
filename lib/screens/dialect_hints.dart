@@ -111,6 +111,5 @@ class _Hints extends State<ChatDialectHints> {
             ]);
           })),
       ])));
-   }))));
+   })));
 }
-

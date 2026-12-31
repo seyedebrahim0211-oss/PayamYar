@@ -1,3 +1,4 @@
+import '../security/vault.dart';
 import 'writing_options.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -112,9 +113,11 @@ class _MessageCollectionState extends State<MessageCollection> {
   Future<void> _delete() async {
     if (scanning || deleting || selected.isEmpty) return;
     final ids = selected.toList();
+    final bin=await Vault.get("bin4")=="on";
+    if(!mounted)return;
     final ok = await showDialog<bool>(context: context, builder: (d) => AlertDialog(
       title: const Text('حذف پیام‌های انتخاب‌شده؟'),
-      content: Text('${Jalali.digits(ids.length)} پیام برای همیشه از گوشی حذف می‌شود.'),
+      content: Text(bin?'پیام‌های انتخاب‌شده تا ۳۰ روز در سطل زباله می‌مانند.':'${Jalali.digits(ids.length)} پیام برای همیشه از گوشی حذف می‌شود.'),
       actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('انصراف')),
         FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('حذف پیام‌ها'))]));
     if (!mounted || ok != true) return;

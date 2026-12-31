@@ -87,7 +87,7 @@ object SmsCore {
         val result = mutableListOf<Map<String, Any>>()
         if (ContextCompat.checkSelfPermission(c, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
             c.getSystemService(SubscriptionManager::class.java).activeSubscriptionInfoList?.forEach {
-                result.add(mapOf("id" to it.subscriptionId, "label" to "سیم ${it.simSlotIndex + 1} • ${it.displayName}"))
+                result.add(mapOf("id" to it.subscriptionId, "slot" to (it.simSlotIndex+1), "label" to "سیم ${it.simSlotIndex + 1} • ${it.displayName}"))
             }
         }
         return result

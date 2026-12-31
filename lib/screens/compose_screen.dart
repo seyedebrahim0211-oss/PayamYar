@@ -484,6 +484,8 @@ class _ComposeScreenState extends State<ComposeScreen> {
       groupSim = await _groupSim();
       if (!mounted || groupSim == null) return;
     }
+    if(targets.length==1&&!groupMode&&!await confirmDestination(context,store,targets.single,text))return;
+    if(!mounted||body.text.trim()!=text)return;
     DateTime? scheduledAt;
     if (targets.length > 1) {
       final (confirmed, time) = await _confirmBulk(targets, text, groupSim);
@@ -950,7 +952,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
             )),
           const SizedBox(height: 6),
           Row(children: [
-            Expanded(child: SmsCounter(text: body.text)),
+            Expanded(child: SmsCounter(text: store.settings?.withSignature(body.text)??body.text,price:store.settings?.smsPrice??0)),
             Text('${Jalali.digits(body.text.length)}/۲۰۰۰', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
           ]),
           if (count > 1 && body.text.trim().isNotEmpty) Padding(

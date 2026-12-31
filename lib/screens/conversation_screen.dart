@@ -199,6 +199,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     setState(() => sending = true);
     PendingSend? pending;
     try {
+      if(scheduledAt==null&&!await confirmDestination(context,store,widget.address,text))return;
+      if(!mounted||input.text.trim()!=text)return;
       pending = await store.send(widget.address, text, scheduledAt: scheduledAt);
     } finally {
       // An unexpected error must never leave the send button spinning forever.
