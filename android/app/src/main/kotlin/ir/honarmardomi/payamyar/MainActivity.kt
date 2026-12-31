@@ -516,6 +516,22 @@ open class MainActivity : FlutterFragmentActivity() {
                 else -> workerFor(call.method).execute {
                     try {
                         val value: Any? = when (call.method) {
+                            "cityPhotoLabels" -> {
+                                val data=call.argument<ByteArray>("bytes")!!
+                                require(data.size<=1536000)
+                                val opts=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                                android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,opts)
+                                require(opts.outWidth in 1..2000 && opts.outHeight in 1..2000)
+                                opts.inJustDecodeBounds=false
+                                opts.inSampleSize=if(maxOf(opts.outWidth,opts.outHeight)>950)2 else 1
+                                val bitmap=android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,opts)!!
+                                val model=com.google.mlkit.vision.label.ImageLabeling.getClient(com.google.mlkit.vision.label.defaults.ImageLabelerOptions.DEFAULT_OPTIONS)
+                                try {
+                                    val image=com.google.mlkit.vision.common.InputImage.fromBitmap(bitmap,0)
+                                    com.google.android.gms.tasks.Tasks.await(model.process(image),15,java.util.concurrent.TimeUnit.SECONDS)
+                                        .filter{it.confidence>=0.65f}.sortedByDescending{it.confidence}.map{it.text}
+                                } finally { model.close() }
+                            }
                             "citySave" -> {
                                 val f=android.util.AtomicFile(java.io.File(noBackupFilesDir,"city4"))
                                 check(!f.baseFile.exists())

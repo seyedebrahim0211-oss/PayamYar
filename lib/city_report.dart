@@ -169,6 +169,21 @@ class CityReportService {
   static const _serverKey = 'city137_server_number';
   static const _reportsKey = 'city137_reports';
   static const native = MethodChannel('ir.honarmardomi.payamyar/sms');
+  static String? suggestCategory(Iterable<String> labels) {
+    for(final label in labels){
+      final suggestion=switch(label.toLowerCase()){
+        'road' || 'asphalt' || 'pavement' || 'road surface' || 'pothole' => 0,
+        'street light' || 'streetlight' || 'lamp' || 'light bulb' => 1,
+        'waste' || 'garbage' || 'trash' || 'litter' => 2,
+        'water' || 'flood' || 'puddle' => 3,
+        'tree' || 'plant' || 'grass' || 'flower' || 'garden' => 4,
+        'traffic light' || 'traffic sign' || 'sign' || 'vehicle' => 5,
+        _ => -1,
+      };
+      if(suggestion>=0)return CityReport.categories[suggestion];
+    }
+    return null;
+  }
   static bool sending = false;
   static Future<void> queue(CityReport report,String key,Uint8List? image) async {
     await native.invokeMethod<bool>('citySave',{'value':jsonEncode({...report.toJson(),'secret':key,
@@ -302,23 +317,36 @@ class CityReportService {
 
   static Future<List<SavedCityReport>> saved() async {
     final p = await SharedPreferences.getInstance();
-    return (p.getStringList(_reportsKey) ?? const <String>[])
-        .map(SavedCityReport.decode).whereType<SavedCityReport>().toList();
+    final rows = p.getStringList(_reportsKey) ?? const <String>[];
+    final result=<SavedCityReport>[];
+    for(final value in rows){
+      final raw=isCode(value) ? await Vault.get('file_${_secretName(value)}') : value;
+      if(raw==null)continue;
+      final record=SavedCityReport.decode(raw);
+      if(record!=null)result.add(record);
+    }
+    return result;
   }
 
   static Future<void> _write(List<SavedCityReport> list) async {
     final p = await SharedPreferences.getInstance();
-    await p.setStringList(_reportsKey, [for (final r in list) r.encode()]);
+    for(final r in list){
+      await Vault.put('file_${_secretName(r.code)}',r.encode());
+    }
+    if(!await p.setStringList(_reportsKey, [for (final r in list) r.code])){
+      throw StateError('ذخیره فهرست گزارش‌ها انجام نشد.');
+    }
   }
 
   static Future<void> remember(String code, String category, String secret, {String text = ''}) async {
     await Vault.put(_secretName(code), secret);
     final all = [SavedCityReport(code: code, category: category, date: DateTime.now(), text: text),
       ...(await saved()).where((r) => r.code != code)];
+    await _write(all.take(_maxReports).toList());
     for (final old in all.skip(_maxReports)) {
       await Vault.remove(_secretName(old.code));
+      await Vault.remove('file_${_secretName(old.code)}');
     }
-    await _write(all.take(_maxReports).toList());
   }
 
   /// Reads the current status of every open report; keeps the last known one when offline.

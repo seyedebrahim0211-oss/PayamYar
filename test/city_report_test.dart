@@ -23,6 +23,20 @@ const _report = CityReport(category: 'روشنایی', place: 'خیابان ام
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  test('city hints never force an unsupported category',(){
+    expect(CityReportService.suggestCategory(['Unknown','Street light']),'روشنایی');
+    expect(CityReportService.suggestCategory(['unknown']),isNull);
+    expect(CityReportService.suggestCategory(['Tree']),'فضای سبز');
+  });
+  test('reopened reports refresh even after an approved repair photo',()async{
+    await CityReportService.remember('137-976','روشنایی',CityReportService.newRequestId());
+    final done=await CityReportService.refreshStatuses(client:MockClient((_)async=>http.Response('{"status":"done","after":true}',200)));
+    expect(done.single.settled,isTrue);
+    final open=await CityReportService.refreshStatuses(client:MockClient((_)async=>http.Response('{"status":"review","after":false}',200)));
+    expect(open.single.status,'review');
+    expect(open.single.after,isFalse);
+  });
+
 
   test('the receiver comes only from the site; an older number typed on the phone is dropped', () async {
     SharedPreferences.setMockInitialValues({'city137_sms_number': '09121234567'});

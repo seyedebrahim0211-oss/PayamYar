@@ -164,6 +164,21 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     })));
     if(mounted) await _loadMine();
   }
+  Future<void> suggestPhoto() async {
+    final bytes=photo;
+    if(bytes==null)return;
+    try{
+      final tags=await CityReportService.native.invokeListMethod<String>('cityPhotoLabels',{'bytes':bytes});
+      if(!mounted||photo!=bytes)return;
+      final kind=CityReportService.suggestCategory(tags??[]);
+      if(kind==null){_notice('موضوع مشخص نیست. دسته را دستی انتخاب کنید.');return;}
+      final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('موضوع پیشنهادی از روی عکس'),content:Text('$kind\nاین پیشنهاد نوع خرابی را قطعی تشخیص نمی‌دهد.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('انصراف')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('انتخاب موضوع'))]));
+      if(ok==true&&mounted&&photo==bytes)setState(()=>category=kind);
+    }catch(_){_notice('تشخیص تصویر ممکن نشد. موضوع را دستی انتخاب کنید.');}
+  }
   Future<void> dictate() async {
     try{
       final words=await CityReportService.native.invokeMethod<String>('dictate137');
@@ -440,7 +455,9 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
       final receipt = await CityReportService.submit(current, requestId: _requestId, photo: image);
       try {
         await CityReportService.remember(receipt.code, current.category, _requestId, text: current.text);
-      } catch (_) { /* The report is filed; only its tracking on this phone is lost. */ }
+      } catch (_) {
+        _notice('گزارش ثبت شد ولی ذخیره پیگیری روی گوشی ممکن نشد. کد را یادداشت کنید.');
+      }
       final saved = await CityReportService.saved();
       if (!mounted) return;
       setState(() { mine = saved; _clearForm(); });
@@ -610,6 +627,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
             if(!anonymous) TextField(controller: phone, keyboardType: TextInputType.phone, textDirection: TextDirection.ltr,
               decoration: _box(label: 'شماره تماس برای پیگیری (اختیاری)')),
             const SizedBox(height: 10),
+            if(photo!=null&&widget.store.android) OutlinedButton.icon(icon:const Icon(Icons.image_search),label:const Text('پیشنهاد موضوع از عکس روی گوشی'),onPressed:busy?null:()=>_whileBusy(suggestPhoto)),
             Align(alignment: AlignmentDirectional.centerStart, child: photo == null
                 ? Wrap(spacing: 8, runSpacing: 6, children: [
                     OutlinedButton.icon(onPressed: busy ? null : () => _pickPhoto(ContactsBridge.takePhoto),
