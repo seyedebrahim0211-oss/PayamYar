@@ -81,7 +81,7 @@ class _Hints extends State<ChatDialectHints> {
       child:AnimatedSize(duration:const Duration(milliseconds:160),child:Column(mainAxisSize:MainAxisSize.min,children:[
         Row(children:[
           Expanded(child:InkWell(onTap:()=>setState(()=>expanded=!expanded),child:Padding(padding:const EdgeInsets.all(8),
-            child:Text(hits.isEmpty?'جایگزین شد':'بشرویگی بگو • '+Jalali.digits(unique.length)+' واژه '+(expanded?'⌃':'⌄'),
+            child:Text(hits.isEmpty?'جایگزین شد':'بشرویگی بگو • ${Jalali.digits(unique.length)} واژه ${expanded?'⌃':'⌄'}',
               maxLines:1,overflow:TextOverflow.ellipsis,style:theme.textTheme.labelLarge)))),
           if(undo)IconButton(tooltip:'بازگردانی',icon:const Icon(Icons.undo),onPressed:(){
             if(widget.controller.text!=after)return;
@@ -105,7 +105,7 @@ class _Hints extends State<ChatDialectHints> {
               },itemBuilder:(_)=>[
                 PopupMenuItem(value:'star',child:Text(DialectPrefs.stars.contains(h.key)?'حذف از علاقه‌مندی‌ها':'افزودن به علاقه‌مندی‌ها')),
                 const PopupMenuItem(value:'hide',child:Text('دیگر پیشنهاد نده'))],
-                child:Padding(padding:const EdgeInsets.all(8),child:Text(h.key+' ‹',style:theme.textTheme.labelMedium))),
+                child:Padding(padding:const EdgeInsets.all(8),child:Text('${h.key} ‹',style:theme.textTheme.labelMedium))),
               for(final w in h.words)Padding(padding:const EdgeInsetsDirectional.only(end:5),
                 child:ActionChip(label:Text(w),onPressed:(){choices[h.key]=w;apply(v,[h]);})),
             ]);

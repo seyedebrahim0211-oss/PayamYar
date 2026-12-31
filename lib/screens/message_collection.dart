@@ -191,7 +191,7 @@ class _MessageCollectionState extends State<MessageCollection> {
             final range = await showDateRangePicker(context: context, firstDate: DateTime(1970), lastDate: DateTime.now());
             if (range != null && mounted) { period = range; _schedule(); }
           }),
-          for(final n in [1,2])FilterChip(label:Text('سیم '+Jalali.digits(n)),selected:sim==n,onSelected:(v){sim=v?n:0;_schedule();}),
+          for(final n in [1,2])FilterChip(label:Text('سیم ${Jalali.digits(n)}'),selected:sim==n,onSelected:(v){sim=v?n:0;_schedule();}),
           for(final out in [false,true])FilterChip(label:Text(out?'ارسالی':'دریافتی'),selected:outgoing==out,onSelected:(v){outgoing=v?out:null;_schedule();}),
           for (final c in MessageCategory.values)
             FilterChip(label: Text(categoryName(c)), selected: category == c,

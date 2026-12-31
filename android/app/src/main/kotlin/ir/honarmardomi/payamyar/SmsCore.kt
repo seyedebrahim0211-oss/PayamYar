@@ -269,7 +269,7 @@ object SmsCore {
     private fun startShortTimer(c: Context, id: String, delayMs: Long) {
         holdAwake(c, delayMs + 5_000L)
         groupWorker.schedule(Runnable { runCatching { dispatch(c, id) } },
-            delayMs + 100L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (delayMs == 0L) 0L else delayMs + 30L, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     private const val GROUP_WAKE = "group-wake"
@@ -643,6 +643,31 @@ object SmsCore {
         drainIncoming(c)
         if (hasPendingIncoming(c)) scheduleDrain(c, retryMs)
     }
+    /** Reuse one queue id and one alarm, never enqueue a second copy during an edit. */
+    @Synchronized fun revise(c: Context, id: String, body: String, due: Long, sim: Int): Boolean {
+        requireDefault(c)
+        val now = System.currentTimeMillis()
+        val p = prefs(c)
+        if (p.contains("group:$id") || status(c,id)!="queued") return false
+        val old = p.getString("queue:$id",null) ?: return false
+        val item = JSONObject(SecureVault.decryptQueue(old))
+        if (item.getLong("due") <= now || !item.optBoolean("scheduled")) return false
+        require(body.isNotBlank() && body.length<=2000)
+        require(due==0L || due-now in 5000L..2592000000L)
+        val whenMs = if (due==0L) now else due
+        val selected = resolveSubscription(c, if(sim>=0) sim else item.getInt("sim"))
+        item.put("body",body).put("sim",selected).put("due",whenMs).put("scheduled",due!=0L)
+        val sealedItem = SecureVault.encryptQueue(item.toString())
+        arm(c,id,whenMs)
+        if(!p.edit().putString("queue:$id",sealedItem).commit()){
+            p.edit().putString("queue:$id",old).commit()
+            arm(c,id,JSONObject(SecureVault.decryptQueue(old)).getLong("due"))
+            return false
+        }
+        if (due==0L) runCatching { startShortTimer(c.applicationContext,id,0) }
+        return true
+    }
+
     @Synchronized fun cancel(c: Context, id: String): Boolean {
         if (status(c, id) != "queued") return false
         val item = runCatching { JSONObject(SecureVault.decryptQueue(prefs(c).getString("queue:$id", "{}")!!)) }.getOrNull() ?: return false
@@ -674,7 +699,7 @@ object SmsCore {
         if (finished.size <= keep) return
         val edit = p.edit()
         finished.take(finished.size - keep).forEach { id ->
-            listOf("status:$id", "row:$id", "notified:$id", "acks:$id:true", "acks:$id:false",
+            listOf("sentTime:$id","deliveryTime:$id","status:$id", "row:$id", "notified:$id", "acks:$id:true", "acks:$id:false",
                 "ok:$id:true", "ok:$id:false", "parts:$id", "t:$id", "uc:$id", "bulkid:$id").forEach { edit.remove(it) }
         }
         edit.apply()
@@ -778,6 +803,14 @@ object SmsCore {
         recoverBulk(c)
     }
     /** Read native queued messages so their scheduled state remains visible after app restart. */
+    fun receiptTimes(c:Context,rowId:Long):Map<String,Long>{
+        val snap = prefs(c).all
+        val id = snap.entries.firstOrNull { it.key.startsWith("row:") &&
+            (it.value as? String)?.substringAfterLast('/') == rowId.toString() }?.key?.removePrefix("row:") ?: return emptyMap()
+        return mapOf("sent" to (snap["sentTime:$id"] as? Long ?: 0L),
+            "delivered" to (snap["deliveryTime:$id"] as? Long ?: 0L))
+    }
+
     fun pending(c: Context): List<Map<String, Any>> {
         // Works on a snapshot, outside the lock: decrypting hundreds of rows at startup must
         // not hold back the inbox.
@@ -902,7 +935,14 @@ object SmsCore {
         }
         check(preferences.edit().putStringSet(ackKey, acks).putStringSet(okKey, accepted)
             .putString("status:$id", next).commit())
-        if (next != previous) settleLate(preferences, id, next)
+        if (next != previous) {
+            settleLate(preferences, id, next)
+            val at = System.currentTimeMillis()
+            val edit = preferences.edit()
+            if(next=="accepted_by_radio" && !preferences.contains("sentTime:$id")) edit.putLong("sentTime:$id", at)
+            if(next=="delivered") edit.putLong("deliveryTime:$id", at)
+            edit.apply()
+        }
         // Sent callbacks release the next queued recipient; delivery reports
         // may arrive hours later and cannot safely be used as a throughput gate.
         if (!delivered && BulkQueuePolicy.canAdvanceAfterSent(next, acks.size, count)) {

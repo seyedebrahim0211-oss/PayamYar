@@ -1,3 +1,4 @@
+import '../finance_logic.dart';
 import '../security/vault.dart';
 import 'dart:convert' show jsonDecode;
 import 'dart:async' show Timer, unawaited;
@@ -86,6 +87,19 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     } catch (_) { if (mounted) store.onNotice?.call('خواندن پیش‌نویس گفتگو ممکن نشد.'); }
   }
   bool _edited = false;
+  int? _sim;
+  Future<void> _useSavedSim()async{
+    try{
+      final sim=await ChatDrafts.readSim(widget.address);
+      if(!mounted||_sim!=null||sim==null)return;
+      setState(()=>_sim=sim);
+    }catch(_){}
+  }
+  Future<void> _chooseSim(int id)async{
+    setState(()=>_sim=id);
+    try{await ChatDrafts.saveSim(widget.address,id);}
+    catch(_){if(mounted)store.onNotice?.call('انتخاب سیم‌کارت فقط برای این بار ثبت شد.');}
+  }
   final _searchController = TextEditingController();
   final _itemScroll = ItemScrollController();
   // Tracks visible rows so a "jump to latest" button can appear after scrolling
@@ -145,6 +159,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   @override
   void initState() {
     super.initState();
+    unawaited(_useSavedSim());
     _lastText = input.text;
     input.addListener(_draftChanged);
     if (input.text.isEmpty) unawaited(_restoreDraft());
@@ -199,9 +214,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     setState(() => sending = true);
     PendingSend? pending;
     try {
-      if(scheduledAt==null&&!await confirmDestination(context,store,widget.address,text))return;
+      final chosen=_sim??store.selectedSim;
+      if(store.android&&chosen>=0&&!store.sims.any((s)=>s['id']==chosen)){
+        store.onNotice?.call('سیم‌کارت قبلی در دسترس نیست. سیم‌کارت دیگری انتخاب کنید.');return;
+      }
+      if(!await confirmDestination(context,store,widget.address,text,choice:chosen))return;
+      if(chosen!=(_sim??store.selectedSim))return;
       if(!mounted||input.text.trim()!=text)return;
-      pending = await store.send(widget.address, text, scheduledAt: scheduledAt);
+      pending = await store.send(widget.address, text, scheduledAt: scheduledAt,privateSim:chosen>=0?chosen:null);
     } finally {
       // An unexpected error must never leave the send button spinning forever.
       if (mounted) setState(() => sending = false);
@@ -373,6 +393,41 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       context: context,
       showDragHandle: true,
       builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
+        if(m.outgoing&&m.id!=null&&SmsBridge.supported)ListTile(leading:const Icon(Icons.done_all),title:const Text('زمان ارسال و تحویل'),onTap:()async{
+          Navigator.pop(ctx);
+          try{
+            const channel=MethodChannel('ir.honarmardomi.payamyar/sms');
+            final result=await channel.invokeMapMethod<String,int>('receiptTimes',{'row':m.id});
+            if(!mounted)return;
+            String stamp(int? at){
+              if(at==null||at==0)return 'گزارش موجود نیست';
+              final d=DateTime.fromMillisecondsSinceEpoch(at);
+              return '${Jalali.dayHeader(d)} • ${Jalali.time(d)}:${Jalali.digits(d.second.toString().padLeft(2,'0'))}';
+            }
+            await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('زمان دریافت تأیید اپراتور'),
+              content:Text('ارسال • ${stamp(result?['sent'])}\nتحویل • ${stamp(result?['delivered'])}'),
+              actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('بستن'))]));
+          }catch(_){store.onNotice?.call('گزارش موجود نیست.');}
+        }),
+        if(SmsBridge.supported)ListTile(leading:const Icon(Icons.volume_up_outlined),title:const Text('خواندن با صدای بلند'),onTap:()async{
+          Navigator.pop(ctx);
+          try{
+            const channel=MethodChannel('ir.honarmardomi.payamyar/sms');
+            if(await channel.invokeMethod<bool>('readAloud',{'text':m.body})!=true&&mounted)store.onNotice?.call('صدای آفلاین فارسی در گوشی آماده نیست.');
+          }catch(_){if(mounted)store.onNotice?.call('خواندن متن ممکن نشد.');}
+        }),
+        if(SmsBridge.supported)ListTile(leading:const Icon(Icons.alarm_add),title:const Text('یادآوری این پیام'),onTap:()async{
+          Navigator.pop(ctx);
+          final now=DateTime.now();
+          final d=await showDatePicker(context:context,firstDate:now,lastDate:now.add(const Duration(days:365)));
+          if(d==null||!mounted)return;
+          final t=await showTimePicker(context:context,initialTime:TimeOfDay.fromDateTime(now.add(const Duration(hours:1))));
+          if(t==null||!mounted)return;
+          final at=DateTime(d.year,d.month,d.day,t.hour,t.minute);
+          if(!at.isAfter(DateTime.now())){store.onNotice?.call('زمان آینده را انتخاب کنید.');return;}
+          try{await SmsBridge.calendarDraft('بررسی پیامک ${Jalali.dayHeader(m.date)} • ${Jalali.time(m.date)}',at);}
+          catch(_){store.onNotice?.call('تقویم در دسترس نیست.');}
+        }),
         if (calendar != null && SmsBridge.supported) ListTile(leading: const Icon(Icons.event_outlined),
           title: Text('افزودن ${calendar.title} به تقویم'), onTap: () async {
             Navigator.pop(ctx);
@@ -949,6 +1004,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final financial = MessageLogic.category(m) == MessageCategory.banking;
     final identity = '${m.id ?? m.date.millisecondsSinceEpoch}|${m.sender}';
     final reveal = _revealedAmounts.contains(identity);
+    final entry=financial&&reveal&&code==null?FinanceLogic.parseBankMessage(m):null;
     final masked = financial && !reveal ? BankPrivacy.conceal(m.body) : m.body;
     return _Bubble(
       text: masked,
@@ -972,7 +1028,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       sensitive: financial && !m.failedSendOrDelivery,
       onPhoneMessage: (number) => Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => ConversationScreen(store: store, address: number))),
-      trailing: code == null || (financial && !reveal) ? null : ActionChip(
+      trailing: entry!=null?Chip(avatar:Icon(entry.kind==FinanceKind.deposit?Icons.south_west:Icons.north_east,size:16),
+        label:Text('${entry.kind==FinanceKind.deposit?'واریز':'برداشت'} • ${Jalali.digits(FinanceLogic.formatTomans(entry.amountTomans))}',overflow:TextOverflow.ellipsis)):
+        code == null || (financial && !reveal) ? null : ActionChip(
         avatar: const Icon(Icons.copy_rounded, size: 16),
         label: Text('کپی کد ${Jalali.digits(code)}'),
         onPressed: () async {
@@ -1016,9 +1074,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                         child: ChoiceChip(
                           visualDensity: VisualDensity.compact,
                           label: Text(sim['label'].toString()),
-                          selected: store.selectedSim == sim['id'],
-                          onSelected: (_) => setState(
-                            () => store.selectSim(sim['id'] as int)),
+                          selected: (_sim??store.selectedSim) == sim['id'],
+                          onSelected: sending?null:(_) => _chooseSim(sim['id'] as int),
                         ),
                       ),
                   ]),

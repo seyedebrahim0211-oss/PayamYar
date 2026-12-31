@@ -139,7 +139,7 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
  String date(int t){
   if(t==0)return 'بدون مهلت';
   final d=DateTime.fromMillisecondsSinceEpoch(t*1000);
-  return Jalali.dayHeader(d)+' • '+Jalali.time(d);
+  return '${Jalali.dayHeader(d)} • ${Jalali.time(d)}';
  }
  Future<void> action(String op,String title,{Map<String,String> args=const {},bool admin=false,bool note=false})async{
   final current=token;
@@ -176,7 +176,7 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
     if(r['assign'])PopupMenuButton<String>(onSelected:(owner)=>action('assign','ارجاع درخواست',args:{...args,'owner':owner}),
      itemBuilder:(_)=>[for(final u in users)if(u['active']==true&&['worker','lead'].contains(u['role']))
       PopupMenuItem(value:u['phone'] as String,child:Text(u['name']))],child:const ListTile(title:Text('ارجاع به همکار'),trailing:Icon(Icons.person_add_alt))),
-    if(r['first']>0)ListTile(title:Text('اولین پاسخ • '+date(r['first']))),
+    if(r['first']>0)ListTile(title:Text('اولین پاسخ • ${date(r['first'])}')),
     for(final line in r['history'])ListTile(dense:true,title:Text(line)),
    ]);
  }
@@ -186,7 +186,7 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
   final reports=d?['reports'] as List? ?? [];
   final count=reports.where((r)=>!['done','rejected'].contains(r['status'])).length;
   return Listener(onPointerDown:(_)=>touch(),onPointerMove:(_)=>touch(),child:Scaffold(
-   appBar:AppBar(title:Text(d==null?'ورود کارکنان ۱۳۷':'کارتابل • '+Jalali.digits(count)+' باز'),actions:[
+   appBar:AppBar(title:Text(d==null?'ورود کارکنان ۱۳۷':'کارتابل • ${Jalali.digits(count)} باز'),actions:[
     if(d!=null)IconButton(icon:const Icon(Icons.refresh),tooltip:'تازه‌سازی',onPressed:()=>act(load)),
    ]),
    body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
@@ -210,7 +210,7 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
        bio=v;
       })),
       for(final device in d['devices'])ListTile(title:Text(device['device']+(device['id']==d['id']?' • همین دستگاه':'')),
-       subtitle:Text(device['phone']+' • '+date(device['last'])),
+       subtitle:Text('${device['phone']} • ${date(device['last'])}'),
        trailing:TextButton(onPressed:()=>action('revoke','قطع دسترسی این دستگاه؟',admin:device['phone']!=d['phone'],args:{'id':device['id'],'phone':device['phone']}),
         child:Text(device['phone']==d['phone']&&device['id']!=d['id']?'من نبودم':'قطع دسترسی'))),
       ExpansionTile(title:const Text('تاریخچه ورود'),children:[for(final h in d['history'])
@@ -221,7 +221,7 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
      if(d['manager'])ExpansionTile(title:const Text('مدیریت دسترسی و عملکرد'),children:[
       for(final u in d['users'])if(u['role']!='manager')ListTile(title:Text(u['name']),subtitle:Text(u['unit']),
        trailing:TextButton(onPressed:()=>action(u['active']?'suspend':'activate',u['name'],admin:true,args:{'phone':u['phone']}),child:Text(u['active']?'تعلیق':'فعال‌سازی'))),
-      for(final s in d['stats'])ListTile(title:Text(s['name']),subtitle:Text('انجام‌شده '+Jalali.digits(s['done'])+' از '+Jalali.digits(s['count']))),
+      for(final s in d['stats'])ListTile(title:Text(s['name']),subtitle:Text('انجام‌شده ${Jalali.digits(s['done'])} از ${Jalali.digits(s['count'])}')),
       ExpansionTile(title:const Text('رویدادهای مدیریت'),children:[for(final row in d['log'])ListTile(title:Text(row))]),
       TextButton(onPressed:()=>action(d['frozen']?'resume':'freeze',d['frozen']?'رفع قفل':'قفل اضطراری',admin:true),child:Text(d['frozen']?'رفع قفل':'قفل اضطراری')),
      ]),

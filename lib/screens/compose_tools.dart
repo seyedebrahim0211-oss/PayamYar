@@ -15,7 +15,8 @@ class SmsCounter extends StatelessWidget {
     if (text.isEmpty) return const SizedBox.shrink();
     final info = TextPolish.smsParts(text);
     final scheme = Theme.of(context).colorScheme;
-    return Text('${Jalali.digits(info.remaining)} نویسه مانده • ${Jalali.digits(info.parts)} پیامک' + (price>0?' • حدود '+Jalali.digits((info.parts*price).round())+' تومان':''),
+    final cost=price>0?' • حدود ${Jalali.digits((info.parts*price).round())} تومان':'';
+    return Text('${Jalali.digits(info.remaining)} نویسه مانده • ${Jalali.digits(info.parts)} پیامک$cost',
       style: TextStyle(fontSize: 11, color: info.parts > 3 ? scheme.error : scheme.onSurfaceVariant));
   }
 }
@@ -228,7 +229,7 @@ class _PolishSheetState extends State<_PolishSheet> {
   }
 }
 
-Future<bool> confirmDestination(BuildContext context,AppStore store,String to,String body) async {
+Future<bool> confirmDestination(BuildContext context,AppStore store,String to,String body,{int? choice}) async {
   final draft=store.settings?.withSignature(body)??body.trim();
   final key=store.key(to);
   final recent=store.conversationFor(to)?.messages.take(30);
@@ -236,14 +237,14 @@ Future<bool> confirmDestination(BuildContext context,AppStore store,String to,St
   final duplicate=store.pendingSends.any((p)=>store.key(p.to)==key&&p.body==draft)||
       (recent?.any((m)=>m.outgoing&&m.date.isAfter(cutoff)&&m.body==draft&&!m.failedSendOrDelivery)??false);
   final slot=recent?.where((m)=>m.simSlot>0).firstOrNull?.simSlot;
-  final sim=store.sims.where((s)=>s['id']==store.selectedSim).firstOrNull;
+  final sim=store.sims.where((s)=>s['id']==(choice??store.selectedSim)).firstOrNull;
   final changed=sim!=null&&slot!=null&&sim['slot']!=null&&slot!=sim['slot'];
   if(!duplicate&&!changed)return true;
   final selected=store.selectedSim;
   final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
     title:const Text('بررسی پیش از ارسال'),
     content:Text([if(duplicate)'این متن اخیراً برای همین مخاطب ارسال شده یا در صف است.',
-      if(changed)'سیم‌کارت این گفتگو تغییر کرده است. ارسال با '+sim['label'].toString()+'؟'].join('\n')),
+      if(changed)'سیم‌کارت این گفتگو تغییر کرده است. ارسال با ${sim['label']}؟'].join('\n')),
     actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('انصراف')),
       FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ارسال'))]));
   return ok==true&&selected==store.selectedSim;

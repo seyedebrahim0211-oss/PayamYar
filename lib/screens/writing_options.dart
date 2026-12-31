@@ -45,7 +45,7 @@ class DailyWord extends StatelessWidget{
     if(rows==null||rows.isEmpty)return const SizedBox.shrink();
     final d=DateTime.now();
     final r=rows[DateTime.utc(d.year,d.month,d.day).millisecondsSinceEpoch~/86400000%rows.length];
-    return ListTile(leading:const Icon(Icons.eco_outlined),title:Text('واژه روز • '+r[0]),subtitle:Text(r[1]));
+    return ListTile(leading:const Icon(Icons.eco_outlined),title:Text('واژه روز • ${r[0]}'),subtitle:Text(r[1]));
   });
  });
 }

@@ -942,7 +942,7 @@ class AppStore extends ChangeNotifier {
   }
 
   /// Queues an SMS with a 5-second undo window. Returns null if sending failed to start.
-  Future<PendingSend?> send(String to, String body, {DateTime? scheduledAt, bool exactBody = false, int? groupSim, DateTime? groupTime, bool silent = false}) async {
+  Future<PendingSend?> send(String to, String body, {DateTime? scheduledAt, bool exactBody = false, int? privateSim, int? groupSim, DateTime? groupTime, bool silent = false}) async {
     final text = exactBody ? body : settings?.withSignature(body) ?? body.trim();
     final target = to.trim();
     if (text.isEmpty || target.isEmpty) return null;
@@ -960,7 +960,7 @@ class AppStore extends ChangeNotifier {
       return null;
     }
     if (sims.isEmpty || findingSims) await refreshSims();
-    final sendSim = groupSim ?? GroupSimChoice.privateSend(selectedSim, sims) ?? -1;
+    final sendSim = groupSim ?? privateSim ?? GroupSimChoice.privateSend(selectedSim, sims) ?? -1;
     if (sendSim < 0 || !sims.any((sim) => sim['id'] == sendSim)) {
       onNotice?.call(simError ?? 'سیم‌کارت ارسال مشخص نیست. ابتدا سیم‌کارت ۱ یا ۲ را انتخاب کنید؛ متن پیام حفظ شد.');
       return null;
@@ -1067,6 +1067,17 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
     onNotice?.call(cancelled.isEmpty ? 'مهلت لغو تمام شده است.' : 'ارسال ${cancelled.length} پیام لغو شد.');
     return cancelled;
+  }
+
+  Future<bool> revise(PendingSend p,String body,DateTime? at,int sim)async{
+    if(!p.scheduled||p.bulk||!pendingSends.contains(p))return false;
+    try{
+      if(!await SmsBridge.revise(p.id,body,at,sim))return false;
+      final i=pendingSends.indexOf(p);
+      if(i>=0)pendingSends[i]=PendingSend(p.id,p.to,body,at??DateTime.now(),scheduled:at!=null,window:Duration.zero);
+      if(!_closed){notifyListeners();_scheduleSendPoll();}
+      return true;
+    }catch(_){return false;}
   }
 
   Future<bool> undo(PendingSend p) async {

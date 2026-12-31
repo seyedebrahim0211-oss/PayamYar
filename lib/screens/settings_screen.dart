@@ -155,8 +155,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ]),
             const SizedBox(height: 14),
             SettingsGroup(children: [
-              SettingsTile(icon:Icons.tune,color:Theme.of(context).colorScheme.primary,title:'نوشتن و رفتار گفتگوها',subtitle:'گویش، فیلتر مزاحم‌ها و حرکت دست',onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>const WritingOptions()))),
-              SettingsTile(icon:Icons.badge_outlined,color:Theme.of(context).colorScheme.primary,title:'ورود کارکنان ۱۳۷',onTap:()=>openStaff(context)),
               SettingsTile(icon: Icons.send_rounded, color: const Color(0xFF087F81),
                 title: 'پیامک و ارسال', subtitle: '$delay • ${feedback[settings.sentFeedback]}',
                 onTap: () => _open(SendingSettingsPage(store: store, settings: settings))),
@@ -222,6 +220,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ]),
             const SizedBox(height: 12),
             SettingsGroup(children: [
+              SettingsTile(icon:Icons.tune,color:Theme.of(context).colorScheme.primary,title:'نوشتن و رفتار گفتگوها',subtitle:'گویش، فیلتر مزاحم‌ها و حرکت دست',onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>const WritingOptions()))),
+              SettingsTile(icon:Icons.badge_outlined,color:Theme.of(context).colorScheme.primary,title:'ورود کارکنان ۱۳۷',onTap:()=>openStaff(context)),
               SettingsTile(icon: Icons.help_outline_rounded, color: scheme.primary,
                 title: 'سوالات متداول', onTap: () => _open(const FaqPage())),
               SettingsTile(icon: Icons.troubleshoot_rounded, color: scheme.primary,

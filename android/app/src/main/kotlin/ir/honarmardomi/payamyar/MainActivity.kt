@@ -61,6 +61,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private fun needBio4() {
         check(lastBio4 > 0 && android.os.SystemClock.elapsedRealtime()-lastBio4 in 0L..120000L)
     }
+    private var reader: android.speech.tts.TextToSpeech? = null
     private var voiceResult: MethodChannel.Result? = null
     private var contactResult: MethodChannel.Result? = null
     private var permissionResult: MethodChannel.Result? = null
@@ -76,7 +77,7 @@ open class MainActivity : FlutterFragmentActivity() {
     private val queueWorker = Executors.newSingleThreadExecutor()
     private fun workerFor(method: String) = when (method) {
         "contactNames", "contactPhoto", "listContacts" -> contactsWorker
-        "queueSmsBatch", "queueSms", "cancelBulkSms", "pauseBulkSms", "recheckBulkSms", "pendingSms" -> queueWorker
+        "reviseSms", "queueSmsBatch", "queueSms", "cancelBulkSms", "pauseBulkSms", "recheckBulkSms", "pendingSms" -> queueWorker
         else -> worker
     }
     private val handler = Handler(Looper.getMainLooper())
@@ -196,6 +197,25 @@ open class MainActivity : FlutterFragmentActivity() {
                                 putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
                             }, 4137)
                         } catch(_:Exception){voiceResult=null;result.success(null)}
+                    }
+                }
+                "readAloud" -> {
+                    val text = call.argument<String>("text").orEmpty()
+                    reader?.shutdown()
+                    reader = android.speech.tts.TextToSpeech(this) { status ->
+                        handler.post {
+                            val tts = reader
+                            val ok = runCatching {
+                                if (tts==null || status!=android.speech.tts.TextToSpeech.SUCCESS ||
+                                    !hasWindowFocus() || isFinishing || isDestroyed) false
+                                else {
+                                    val voice = tts.voices?.firstOrNull { it.locale.language=="fa" && !it.isNetworkConnectionRequired }
+                                    voice!=null && tts.setVoice(voice)==android.speech.tts.TextToSpeech.SUCCESS &&
+                                        tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"sms")==android.speech.tts.TextToSpeech.SUCCESS
+                                }
+                            }.getOrDefault(false)
+                            result.success(ok)
+                        }
                     }
                 }
                 "deviceName" -> result.success(android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL)
@@ -585,6 +605,9 @@ open class MainActivity : FlutterFragmentActivity() {
                                 call.argument<String>("body").orEmpty(), call.argument<Int>("subscriptionId") ?: -1,
                                 (call.argument<Number>("delayMs")?.toLong() ?: 5000L), call.argument<Boolean>("group") == true,
                                 call.argument<Number>("groupTime")?.toLong(),call.argument<Boolean>("scheduled")==true)
+                            "receiptTimes" -> SmsCore.receiptTimes(this,call.argument<Number>("row")!!.toLong())
+                            "reviseSms" -> SmsCore.revise(this,call.argument<String>("id")!!,
+                                call.argument<String>("body")!!,call.argument<Number>("due")!!.toLong(),call.argument<Int>("sim") ?: -1)
                             "cancelSms" -> SmsCore.cancel(this, call.argument<String>("requestId").orEmpty())
                             "sendStates" -> call.argument<List<String>>("ids").orEmpty()
                                 .take(500).associateWith { SmsCore.status(this, it) }
@@ -778,6 +801,7 @@ open class MainActivity : FlutterFragmentActivity() {
     }
     override fun onPause() {
         if (::channel.isInitialized && foregroundChannel === channel) foregroundChannel = null
+        reader?.stop()
         super.onPause()
         FloatingNotifications.refresh()
     }
@@ -825,5 +849,5 @@ open class MainActivity : FlutterFragmentActivity() {
     }
     private fun has(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); channel.invokeMethod("composeIntent", null) }
-    override fun onDestroy() { location?.stop(); if (observing) contentResolver.unregisterContentObserver(observer); super.onDestroy() }
+    override fun onDestroy() { reader?.shutdown(); reader=null; location?.stop(); if (observing) contentResolver.unregisterContentObserver(observer); super.onDestroy() }
 }
