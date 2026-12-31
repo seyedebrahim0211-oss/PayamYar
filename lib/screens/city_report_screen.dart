@@ -1,9 +1,10 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, PlatformException;
 import 'package:url_launcher/url_launcher.dart';
 import '../app_store.dart';
+import '../security/vault.dart';
 import '../city_report.dart';
 import '../contacts/contacts_data.dart' show ContactsBridge;
 import '../design/tokens.dart';
@@ -113,7 +114,7 @@ class _Filed {
   const _Filed({required this.date, required this.text, required this.category, required this.status,
     required this.icon, required this.tone, this.online, this.pending, this.address = ''});
 
-  factory _Filed.fromOnline(SavedCityReport r) => _Filed(date: r.date, text: CityReportText(r.text),
+  factory _Filed.fromOnline(SavedCityReport r, {String address = ''}) => _Filed(address: address, date: r.date, text: CityReportText(r.text),
     category: r.category, status: r.statusLabel, online: r,
     icon: switch (r.status) {
       'done' => Icons.check_circle_rounded, 'rejected' => Icons.cancel_rounded,
@@ -157,6 +158,16 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
   bool busy = false;
   bool locating = false;
   bool refreshing = false;
+  final smsResults = <String, SavedCityReport>{};
+  static final _proof = RegExp(r'^گزارش ۱۳۷ PY([a-f0-9]{64})\s');
+  String? _tag(String body) => _proof.firstMatch(body)?.group(1);
+  Timer? retry;
+  int lastTab = 0;
+
+  _Filed _smsRow(MessageRecord m) {
+    final r = smsResults[_tag(m.body)];
+    return r == null ? _Filed.fromSms(m) : _Filed.fromOnline(r, address: m.sender);
+  }
   CityLocation? location;
   Uint8List? photo;
   List<SavedCityReport> mine = const [];
@@ -176,6 +187,10 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
   }
 
   void _onTab() {
+    if (lastTab != tabs.index) {
+      lastTab = tabs.index;
+      if (lastTab == 1 && widget.store.android) unawaited(_refreshStatuses());
+    }
     if (tabs.indexIsChanging) FocusManager.instance.primaryFocus?.unfocus();
     if (mounted) setState(() {});
   }
@@ -198,13 +213,24 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     final saved = await CityReportService.saved();
     if (!mounted) return;
     setState(() => mine = saved);
-    if (widget.store.android && saved.any((r) => !r.settled)) await _refreshStatuses();
+    if (widget.store.android && (saved.any((r) => !r.settled) || widget.store.messages.any((m) => m.outgoing && _tag(m.body) != null))) await _refreshStatuses();
   }
 
   Future<void> _refreshStatuses() async {
     if (refreshing) return;
     setState(() => refreshing = true);
     try {
+      final rows = widget.store.messages.where((m) =>
+        m.outgoing && m.type != 3 && m.type != 5 && _tag(m.body) != null).toList()
+        ..sort((a, b) => b.date.compareTo(a.date));
+      final updates = <String, SavedCityReport>{};
+      await Future.wait(rows.take(30).map((m) async {
+        final tag = _tag(m.body)!;
+        final r = await CityReportService.smsStatus(tag, m.date, m.body);
+        if (r != null) updates[tag] = r;
+      }));
+      if (!mounted) return;
+      smsResults.addAll(updates);
       final fresh = await CityReportService.refreshStatuses();
       if (mounted) setState(() => mine = fresh);
     } finally {
@@ -224,7 +250,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
         if (CityReportText.isReport(p.body) && (p.deadline.isAfter(now) || !sent.any((m) =>
             m.body.trim() == p.body.trim() && m.date.isAfter(p.deadline.subtract(const Duration(seconds: 20))))))
           _Filed.fromPending(p),
-      for (final m in sent) _Filed.fromSms(m),
+      for (final m in sent) _smsRow(m),
     ]..sort((a, b) => b.date.compareTo(a.date));
   }
 
@@ -261,6 +287,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
 
   @override
   void dispose() {
+    retry?.cancel();
     tabs.dispose();
     place.dispose();
     details.dispose();
@@ -312,7 +339,9 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
       _notice('برای بار اول یک لحظه اینترنت را روشن کنید تا شماره سامانه دریافت شود؛ بعد از آن بدون اینترنت هم کار می‌کند.');
       return;
     }
-    final text = report.text;
+    final secret = CityReportService.newRequestId();
+    final proof = CityReportService.smsProof(secret);
+    final text = report.text.replaceFirst(CityReportText.marker, '${CityReportText.marker} PY$proof');
     final to = number;
     final scheme = Theme.of(context).colorScheme;
     final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
@@ -336,9 +365,22 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     ));
     if (confirmed != true || !mounted) return;
     // Nothing is being sent while the dialog waits for an answer, so it shows no spinner.
+    if (widget.store.android) {
+      try {
+        await Vault.put(CityReportService.smsKey(proof), secret);
+      } catch (_) {
+        if (mounted) _notice('کلید پیگیری ذخیره نشد. پیامک ارسال نشد.');
+        return;
+      }
+    }
+    if (!mounted) return;
     final pending = await _whileBusy(() => widget.store.send(to, text, exactBody: true));
     if (!mounted || (pending == null && widget.store.android)) return; // The reason was already shown.
     // «گزارش‌های من» shows the undo window and the real sent/delivered state.
+    retry?.cancel();
+    retry = Timer(const Duration(seconds: 25), () {
+      if (mounted && widget.store.android && tabs.index == 1) unawaited(_refreshStatuses());
+    });
     setState(_clearForm);
     tabs.animateTo(1);
   }
@@ -573,7 +615,10 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
               const SizedBox(height: 3),
               if (place.isNotEmpty || f.text.mapLink != null)
                 Text(place.isEmpty ? 'موقعیت روی نقشه' : place, maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
-              Text('${f.online == null ? 'پیامکی' : 'اینترنتی'} • ${_when(f.date)}', style: muted),
+              Text('${f.online == null || f.address.isNotEmpty ? 'پیامکی' : 'اینترنتی'} • ${_when(f.date)}', style: muted),
+              if (f.online == null && f.pending == null)
+                Text(_tag(f.text.raw) == null ? 'این پیامک کلید پیگیری ندارد.' :
+                  'ثبت در شهرداری هنوز تأیید نشده. برای به‌روزرسانی با اینترنت صفحه را پایین بکشید.', style: muted),
               if (note.isNotEmpty) Text('پاسخ: $note', style: muted.copyWith(color: scheme.onSurface)),
               if (f.online?.after == true) Text('📷 عکس بعد از تعمیر رسیده است', style: muted.copyWith(color: scheme.primary)),
             ])),
@@ -591,7 +636,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     final rows = <(String, String)>[
       if (f.online != null) ('کد پیگیری', '\u2066${f.online!.code}\u2069'),
       ('زمان', _when(f.date)),
-      ('روش', f.online == null ? 'پیامکی' : 'اینترنتی'),
+      ('روش', f.online == null || f.address.isNotEmpty ? 'پیامکی' : 'اینترنتی'),
       for (final label in const ['محل', 'نام', 'شرح'])
         if (f.text.field(label).isNotEmpty) (label, f.text.field(label)),
       if ((f.online?.note ?? '').isNotEmpty) ('پاسخ مسئول', f.online!.note),
@@ -637,7 +682,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
                 Navigator.pop(sheet);
                 _notice('کد پیگیری کپی شد.');
               }),
-            if (f.online == null) OutlinedButton.icon(icon: const Icon(Icons.chat_outlined), label: const Text('دیدن در گفتگو'),
+            if (f.online == null || f.address.isNotEmpty) OutlinedButton.icon(icon: const Icon(Icons.chat_outlined), label: const Text('دیدن در گفتگو'),
               onPressed: () {
                 Navigator.pop(sheet);
                 Navigator.of(context).push(MaterialPageRoute<void>(
