@@ -3,6 +3,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'app_settings.dart';
+import 'screens/writing_options.dart';
 import 'app_store.dart';
 import 'design/tokens.dart';
 import 'error_log.dart';
@@ -62,6 +63,8 @@ class _PayamYarState extends State<PayamYar> with WidgetsBindingObserver {
         ));
     store.settings = settings;
     settings.load();
+    DialectPrefs.load();
+    MessageRules.load();
     AppLock.instance.load();
     store.init();
   }

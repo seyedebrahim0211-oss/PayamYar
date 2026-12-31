@@ -5,6 +5,16 @@ import 'package:payamyar/app_store.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('instant for new installations, preserve earlier delay settings', () async {
+    SharedPreferences.setMockInitialValues({});
+    final fresh=AppSettings();
+    await fresh.load();
+    expect(fresh.sendDelay,Duration.zero);
+    SharedPreferences.setMockInitialValues({'sendDelayEnabled':true,'sendDelaySeconds':7});
+    final old=AppSettings();
+    await old.load();
+    expect(old.sendDelay,const Duration(seconds:7));
+  });
 
   test('signature is appended once and only when enabled', () async {
     SharedPreferences.setMockInitialValues({});

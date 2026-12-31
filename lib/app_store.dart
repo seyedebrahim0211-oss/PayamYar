@@ -942,7 +942,7 @@ class AppStore extends ChangeNotifier {
   }
 
   /// Queues an SMS with a 5-second undo window. Returns null if sending failed to start.
-  Future<PendingSend?> send(String to, String body, {DateTime? scheduledAt, bool exactBody = false, int? groupSim, DateTime? groupTime, bool silent = false}) async {
+  Future<PendingSend?> send(String to, String body, {DateTime? scheduledAt, bool exactBody = false, int? privateSim, int? groupSim, DateTime? groupTime, bool silent = false}) async {
     final text = exactBody ? body : settings?.withSignature(body) ?? body.trim();
     final target = to.trim();
     if (text.isEmpty || target.isEmpty) return null;
@@ -960,7 +960,7 @@ class AppStore extends ChangeNotifier {
       return null;
     }
     if (sims.isEmpty || findingSims) await refreshSims();
-    final sendSim = groupSim ?? GroupSimChoice.privateSend(selectedSim, sims) ?? -1;
+    final sendSim = groupSim ?? privateSim ?? GroupSimChoice.privateSend(selectedSim, sims) ?? -1;
     if (sendSim < 0 || !sims.any((sim) => sim['id'] == sendSim)) {
       onNotice?.call(simError ?? 'سیم‌کارت ارسال مشخص نیست. ابتدا سیم‌کارت ۱ یا ۲ را انتخاب کنید؛ متن پیام حفظ شد.');
       return null;
@@ -974,10 +974,10 @@ class AppStore extends ChangeNotifier {
         onNotice?.call('زمان ارسال را بین ۵ ثانیه تا ۳۰ روز آینده تنظیم کنید.');
         return null;
       }
-      final id = await SmsBridge.queue(target, text, sendSim, delay: delay, group: groupSim != null, groupTime: groupTime);
+      final id = await SmsBridge.queue(target, text, sendSim, scheduled: scheduledAt!=null, delay: delay, group: groupSim != null, groupTime: groupTime);
       final pending = PendingSend(id, target, text, now.add(delay),
           scheduled: scheduledAt != null, window: delay);
-      pendingSends.add(pending);
+      if(!pendingSends.any((p)=>p.id==id))pendingSends.add(pending);
       if (!silent) notifyListeners();
       _scheduleSendPoll();
       return pending;
@@ -1069,6 +1069,17 @@ class AppStore extends ChangeNotifier {
     return cancelled;
   }
 
+  Future<bool> revise(PendingSend p,String body,DateTime? at,int sim)async{
+    if(!p.scheduled||p.bulk||!pendingSends.contains(p))return false;
+    try{
+      if(!await SmsBridge.revise(p.id,body,at,sim))return false;
+      final i=pendingSends.indexOf(p);
+      if(i>=0)pendingSends[i]=PendingSend(p.id,p.to,body,at??DateTime.now(),scheduled:at!=null,window:Duration.zero);
+      if(!_closed){notifyListeners();_scheduleSendPoll();}
+      return true;
+    }catch(_){return false;}
+  }
+
   Future<bool> undo(PendingSend p) async {
     // A native error must not escape: callers would be left stuck in "sending".
     bool ok;
@@ -1096,8 +1107,10 @@ class AppStore extends ChangeNotifier {
     final next = pendingSends.map((p) => p.deadline).reduce((a, b) => a.isBefore(b) ? a : b);
     final wait = next.difference(DateTime.now());
     // A newly queued short send can precede a previously scheduled send.
+    final age=DateTime.now().difference(next);
     final minimumPoll = pendingSends.length > 20
-        ? const Duration(seconds: 6) : const Duration(seconds: 2);
+        ? const Duration(seconds: 6) : age.inSeconds<3
+          ? const Duration(milliseconds: 350) : const Duration(seconds: 2);
     final duration = wait > minimumPoll ? wait : minimumPoll;
     final requestedAt = DateTime.now().add(duration);
     // Hundreds of contacts should not cancel/recreate a status timer for each
@@ -1130,10 +1143,15 @@ class AppStore extends ChangeNotifier {
               now.difference(pending.deadline) < const Duration(minutes: 2))) {
             continue;
           }
-          if (state == null || !pendingSends.remove(pending)) continue;
+          if(state==null && now.difference(pending.deadline)<const Duration(minutes:2))continue;
+          if (!pendingSends.remove(pending)) continue;
           changed = true;
           if (pending.bulk) continue; // Shown by the queue card and one summary notification.
-          if (state.startsWith('send_failed')) {
+          if(state==null||['send_unconfirmed','unknown','pending'].contains(state)){
+            onNotice?.call('وضعیت ارسال مشخص نیست. پیش از تلاش دوباره، گفتگو را بررسی کنید.');
+          }else if(state=='queue_unreadable'||state=='cancelled_after_restart'){
+            onNotice?.call('بازیابی پیام از صف ممکن نشد. وضعیت ارسال را بررسی کنید.');
+          }else if (state.startsWith('send_failed')) {
             onNotice?.call('ارسال به ${pending.to} انجام نشد: ${state.split(':').skip(1).join(':')}');
           } else if (state == 'delivery_failed') {
             onNotice?.call('تحویل پیام به ${pending.to} ناموفق بود.');

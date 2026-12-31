@@ -1,3 +1,4 @@
+import '../security/app_lock.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +21,7 @@ class _LocalToolsState extends State<LocalTools> with WidgetsBindingObserver {
   @override
   void initState(){
     super.initState();
+    AppLock.instance.protectPage(true);
     WidgetsBinding.instance.addObserver(this);
     load();
   }
@@ -39,6 +41,7 @@ class _LocalToolsState extends State<LocalTools> with WidgetsBindingObserver {
   @override
   void dispose(){
     WidgetsBinding.instance.removeObserver(this);
+    AppLock.instance.protectPage(false);
     phone.dispose();
     super.dispose();
   }

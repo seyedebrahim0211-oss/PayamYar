@@ -1,3 +1,5 @@
+import '../finance_logic.dart';
+import '../security/vault.dart';
 import 'dart:convert' show jsonDecode;
 import 'dart:async' show Timer, unawaited;
 import 'chat_image_frame.dart';
@@ -28,6 +30,8 @@ import 'home_screen.dart';
 import 'widgets.dart';
 import 'message_interactions.dart';
 import 'share_contact_sms.dart';
+import 'writing_options.dart';
+part 'dialect_hints.dart';
 
 class ConversationScreen extends StatefulWidget {
   final AppStore store;
@@ -83,6 +87,19 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     } catch (_) { if (mounted) store.onNotice?.call('خواندن پیش‌نویس گفتگو ممکن نشد.'); }
   }
   bool _edited = false;
+  int? _sim;
+  Future<void> _useSavedSim()async{
+    try{
+      final sim=await ChatDrafts.readSim(widget.address);
+      if(!mounted||_sim!=null||sim==null)return;
+      setState(()=>_sim=sim);
+    }catch(_){}
+  }
+  Future<void> _chooseSim(int id)async{
+    setState(()=>_sim=id);
+    try{await ChatDrafts.saveSim(widget.address,id);}
+    catch(_){if(mounted)store.onNotice?.call('انتخاب سیم‌کارت فقط برای این بار ثبت شد.');}
+  }
   final _searchController = TextEditingController();
   final _itemScroll = ItemScrollController();
   // Tracks visible rows so a "jump to latest" button can appear after scrolling
@@ -142,6 +159,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   @override
   void initState() {
     super.initState();
+    unawaited(_useSavedSim());
     _lastText = input.text;
     input.addListener(_draftChanged);
     if (input.text.isEmpty) unawaited(_restoreDraft());
@@ -196,7 +214,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     setState(() => sending = true);
     PendingSend? pending;
     try {
-      pending = await store.send(widget.address, text, scheduledAt: scheduledAt);
+      final chosen=_sim??store.selectedSim;
+      if(store.android&&chosen>=0&&!store.sims.any((s)=>s['id']==chosen)){
+        store.onNotice?.call('سیم‌کارت قبلی در دسترس نیست. سیم‌کارت دیگری انتخاب کنید.');return;
+      }
+      if(!await confirmDestination(context,store,widget.address,text,choice:chosen))return;
+      if(chosen!=(_sim??store.selectedSim))return;
+      if(!mounted||input.text.trim()!=text)return;
+      pending = await store.send(widget.address, text, scheduledAt: scheduledAt,privateSim:chosen>=0?chosen:null);
     } finally {
       // An unexpected error must never leave the send button spinning forever.
       if (mounted) setState(() => sending = false);
@@ -368,6 +393,41 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       context: context,
       showDragHandle: true,
       builder: (ctx) => SafeArea(child: ListView(shrinkWrap: true, children: [
+        if(m.outgoing&&m.id!=null&&SmsBridge.supported)ListTile(leading:const Icon(Icons.done_all),title:const Text('زمان ارسال و تحویل'),onTap:()async{
+          Navigator.pop(ctx);
+          try{
+            const channel=MethodChannel('ir.honarmardomi.payamyar/sms');
+            final result=await channel.invokeMapMethod<String,int>('receiptTimes',{'row':m.id});
+            if(!mounted)return;
+            String stamp(int? at){
+              if(at==null||at==0)return 'گزارش موجود نیست';
+              final d=DateTime.fromMillisecondsSinceEpoch(at);
+              return '${Jalali.dayHeader(d)} • ${Jalali.time(d)}:${Jalali.digits(d.second.toString().padLeft(2,'0'))}';
+            }
+            await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('زمان دریافت تأیید اپراتور'),
+              content:Text('ارسال • ${stamp(result?['sent'])}\nتحویل • ${stamp(result?['delivered'])}'),
+              actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('بستن'))]));
+          }catch(_){store.onNotice?.call('گزارش موجود نیست.');}
+        }),
+        if(SmsBridge.supported)ListTile(leading:const Icon(Icons.volume_up_outlined),title:const Text('خواندن با صدای بلند'),onTap:()async{
+          Navigator.pop(ctx);
+          try{
+            const channel=MethodChannel('ir.honarmardomi.payamyar/sms');
+            if(await channel.invokeMethod<bool>('readAloud',{'text':m.body})!=true&&mounted)store.onNotice?.call('صدای آفلاین فارسی در گوشی آماده نیست.');
+          }catch(_){if(mounted)store.onNotice?.call('خواندن متن ممکن نشد.');}
+        }),
+        if(SmsBridge.supported)ListTile(leading:const Icon(Icons.alarm_add),title:const Text('یادآوری این پیام'),onTap:()async{
+          Navigator.pop(ctx);
+          final now=DateTime.now();
+          final d=await showDatePicker(context:context,firstDate:now,lastDate:now.add(const Duration(days:365)));
+          if(d==null||!mounted)return;
+          final t=await showTimePicker(context:context,initialTime:TimeOfDay.fromDateTime(now.add(const Duration(hours:1))));
+          if(t==null||!mounted)return;
+          final at=DateTime(d.year,d.month,d.day,t.hour,t.minute);
+          if(!at.isAfter(DateTime.now())){store.onNotice?.call('زمان آینده را انتخاب کنید.');return;}
+          try{await SmsBridge.calendarDraft('بررسی پیامک ${Jalali.dayHeader(m.date)} • ${Jalali.time(m.date)}',at);}
+          catch(_){store.onNotice?.call('تقویم در دسترس نیست.');}
+        }),
         if (calendar != null && SmsBridge.supported) ListTile(leading: const Icon(Icons.event_outlined),
           title: Text('افزودن ${calendar.title} به تقویم'), onTap: () async {
             Navigator.pop(ctx);
@@ -428,9 +488,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             title: Text('حذف پیام', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
             onTap: () async {
               Navigator.pop(ctx);
+              final bin=await Vault.get('bin4')=='on';
+              if(!mounted)return;
               final ok = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
                 title: const Text('حذف پیام؟'),
-                content: const Text('این پیام برای همیشه از گوشی حذف می‌شود.'),
+                content: Text(bin?'پیام به سطل زباله رمزدار می‌رود و تا ۳۰ روز قابل بازیابی است.':'سطل زباله غیرفعال است. این پیام برای همیشه حذف می‌شود.'),
                 actions: [
                   TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('انصراف')),
                   // Destructive action is tinted with the error color.
@@ -942,6 +1004,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final financial = MessageLogic.category(m) == MessageCategory.banking;
     final identity = '${m.id ?? m.date.millisecondsSinceEpoch}|${m.sender}';
     final reveal = _revealedAmounts.contains(identity);
+    final entry=financial&&reveal&&code==null?FinanceLogic.parseBankMessage(m):null;
     final masked = financial && !reveal ? BankPrivacy.conceal(m.body) : m.body;
     return _Bubble(
       text: masked,
@@ -965,7 +1028,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       sensitive: financial && !m.failedSendOrDelivery,
       onPhoneMessage: (number) => Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => ConversationScreen(store: store, address: number))),
-      trailing: code == null || (financial && !reveal) ? null : ActionChip(
+      trailing: entry!=null?Chip(avatar:Icon(entry.kind==FinanceKind.deposit?Icons.south_west:Icons.north_east,size:16),
+        label:Text('${entry.kind==FinanceKind.deposit?'واریز':'برداشت'} • ${Jalali.digits(FinanceLogic.formatTomans(entry.amountTomans))}',overflow:TextOverflow.ellipsis)):
+        code == null || (financial && !reveal) ? null : ActionChip(
         avatar: const Icon(Icons.copy_rounded, size: 16),
         label: Text('کپی کد ${Jalali.digits(code)}'),
         onPressed: () async {
@@ -1009,9 +1074,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                         child: ChoiceChip(
                           visualDensity: VisualDensity.compact,
                           label: Text(sim['label'].toString()),
-                          selected: store.selectedSim == sim['id'],
-                          onSelected: (_) => setState(
-                            () => store.selectSim(sim['id'] as int)),
+                          selected: (_sim??store.selectedSim) == sim['id'],
+                          onSelected: sending?null:(_) => _chooseSim(sim['id'] as int),
                         ),
                       ),
                   ]),
@@ -1028,7 +1092,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             valueListenable: input,
             builder: (context, value, _) => value.text.isEmpty
                 ? const SizedBox.shrink()
-                : Padding(padding: const EdgeInsets.only(bottom: 3), child: SmsCounter(text: settings.withSignature(value.text)))),
+                : Padding(padding: const EdgeInsets.only(bottom: 3), child: SmsCounter(text: settings.withSignature(value.text),price:settings.smsPrice))),
           ChatDialectHints(controller: input),
           // Send button on the right edge (LTR order for this row only; the composer stays RTL).
           Row(textDirection: TextDirection.ltr, crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -1284,8 +1348,9 @@ class _Bubble extends StatelessWidget {
 }
 
 /// Reverse lookup uses only the bundled dictionary. Never send drafts to a server.
-class ChatDialectHints extends StatelessWidget {
-  const ChatDialectHints({super.key, required this.controller});
+class ChatDialectHints extends StatefulWidget {
+  const ChatDialectHints({super.key, required this.controller,this.onEdit});
+  final VoidCallback? onEdit;
   final TextEditingController controller;
 
   static final _marks = RegExp(r'[\u064B-\u065F\u0670\u0640\u200C\u200D]');
@@ -1323,66 +1388,6 @@ class ChatDialectHints extends StatelessWidget {
     return List<String>.unmodifiable(index[_key(text)] ?? const <String>[]);
   }
 
-  static TextRange? _target(TextEditingValue v) {
-    final s = v.selection;
-    if (!s.isValid || s.end > v.text.length) return null;
-    if (!s.isCollapsed) return TextRange(start: s.start, end: s.end);
-    final text = v.text;
-    var at = s.start;
-    while (at > 0 && RegExp(r'[ \t]').hasMatch(text[at - 1])) {
-      at--;
-    }
-    if (at == 0) return null;
-    var start = at, end = at;
-    while (start > 0 && _word.hasMatch(text[start - 1])) {
-      start--;
-    }
-    while (end < text.length && _word.hasMatch(text[end])) {
-      end++;
-    }
-    if (start == end || end - start > 42) return null;
-    if (start > 0 && RegExp(r'[a-zA-Z0-9۰-۹٠-٩@#/_]').hasMatch(text[start - 1])) return null;
-    if (end < text.length && RegExp(r'[a-zA-Z0-9۰-۹٠-٩_/]').hasMatch(text[end])) return null;
-    return TextRange(start: start, end: end);
-  }
-
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<TextEditingValue>(
-    valueListenable: controller,
-    builder: (context, v, _) {
-      final range = _target(v);
-      if (range == null) return const SizedBox.shrink();
-      final source = range.textInside(v.text);
-      final lookup = _key(source);
-      if (lookup.length < 2 || lookup.length > 40) return const SizedBox.shrink();
-      return FutureBuilder<Map<String, List<String>>>(
-        initialData: _ready,
-        future: _dictionary,
-        builder: (context, snapshot) {
-          final options = snapshot.data?[lookup];
-          if (options == null || options.isEmpty) return const SizedBox.shrink();
-          return SizedBox(height: 48, child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            children: [
-              Center(child: Text('بشرویه‌ایِ «$source»', style: Theme.of(context).textTheme.labelMedium)),
-              for (final local in options)
-                Padding(padding: const EdgeInsetsDirectional.only(start: 6),
-                  child: ActionChip(
-                    label: Text(local, style: const TextStyle(fontSize: 16, height: 1.5)),
-                    tooltip: 'جایگزینی «$source» با «$local»',
-                    onPressed: v.text.length - source.length + local.length > 2000 ? null : () {
-                      if (controller.value != v) return;
-                      controller.value = TextEditingValue(
-                        text: v.text.replaceRange(range.start, range.end, local),
-                        selection: TextSelection.collapsed(offset: range.start + local.length),
-                      );
-                    },
-                  )),
-            ],
-          ));
-        },
-      );
-    },
-  );
+  State<ChatDialectHints> createState()=>_Hints();
 }

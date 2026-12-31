@@ -102,11 +102,17 @@ class AppLock extends ChangeNotifier {
     await p.setInt('relockSeconds', relockSeconds);
   }
 
+  int _privatePages=0;
+  Future<void> protectPage(bool enter)async{
+    if(enter){_privatePages++;}else if(_privatePages>0){_privatePages--;}
+    await _applySecure();
+  }
+
   Future<void> _applySecure() async {
     if (!Platform.isAndroid) return;
     try {
       // The lock also hides the app preview in "recent apps".
-      await _channel.invokeMethod<void>('setSecureScreen', {'on': secureScreen || enabled});
+      await _channel.invokeMethod<void>('setSecureScreen', {'on': secureScreen || enabled || _privatePages>0});
     } catch (_) {}
   }
 

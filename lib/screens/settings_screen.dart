@@ -6,6 +6,8 @@ import '../app_channel.dart';
 import '../security/app_lock.dart';
 import '../sms_panel/admin_panel_screen.dart';
 import '../app_settings.dart';
+import 'writing_options.dart';
+import 'staff_desk.dart';
 import '../app_store.dart';
 import '../brand_mark.dart';
 import '../chat_theme.dart';
@@ -218,6 +220,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ]),
             const SizedBox(height: 12),
             SettingsGroup(children: [
+              SettingsTile(icon:Icons.tune,color:Theme.of(context).colorScheme.primary,title:'نوشتن و رفتار گفتگوها',subtitle:'گویش، فیلتر مزاحم‌ها و حرکت دست',onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>const WritingOptions()))),
+              SettingsTile(icon:Icons.badge_outlined,color:Theme.of(context).colorScheme.primary,title:'ورود کارکنان ۱۳۷',onTap:()=>openStaff(context)),
               SettingsTile(icon: Icons.help_outline_rounded, color: scheme.primary,
                 title: 'سوالات متداول', onTap: () => _open(const FaqPage())),
               SettingsTile(icon: Icons.troubleshoot_rounded, color: scheme.primary,

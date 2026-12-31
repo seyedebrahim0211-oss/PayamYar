@@ -1,3 +1,4 @@
+import 'staff_desk.dart';
 import 'dart:async' show Timer, unawaited;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -803,26 +804,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     return Scaffold(
       appBar: AppBar(
         actions: [
-          IconButton(
-            tooltip: 'کارتابل من • همکاران ۱۳۷',
-            icon: const Icon(Icons.assignment_ind_outlined),
-            onPressed: () async {
-              final link = Uri.https('honarmardomi.ir', '/', {'desk137': '1'});
-              try {
-                if (await launchUrl(link, mode: LaunchMode.inAppBrowserView)) return;
-              } on PlatformException {
-                // A browser might not be installed on a managed device.
-              }
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                  content: const Text('مرورگر باز نشد. لینک کارتابل را کپی کنید.'),
-                  action: SnackBarAction(label: 'کپی', onPressed: () {
-                    unawaited(Clipboard.setData(ClipboardData(text: link.toString())));
-                  }),
-                ));
-              }
-            },
-          ),
+          const StaffShortcut(),
         ],
         toolbarHeight: 72,
         titleSpacing: 0,

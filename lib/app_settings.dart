@@ -178,7 +178,9 @@ class AppSettings extends ChangeNotifier {
     notifyPreview = p.getBool('notifyPreview') ?? false;
     notifyIncoming = p.getBool('notifyIncoming') ?? true;
     notifySent = p.getBool('notifySent') ?? true;
-    sendDelayEnabled = p.getBool('sendDelayEnabled') ?? true;
+    // Preserve the historic default for installations predating the preference.
+    sendDelayEnabled = p.getBool('sendDelayEnabled') ?? p.getKeys().any((key)=>!key.startsWith('v5.'));
+    if(!p.containsKey('sendDelayEnabled'))await p.setBool('sendDelayEnabled',sendDelayEnabled);
     sendDelaySeconds = (p.getInt('sendDelaySeconds') ?? 5).clamp(1, 10).toInt();
     sentFeedback = SentFeedback.values[(p.getInt('sentFeedback') ?? 0).clamp(0, SentFeedback.values.length - 1).toInt()];
     enterToSend = p.getBool('enterToSend') ?? false;
