@@ -1304,7 +1304,9 @@ class ChatDialectHints extends StatelessWidget {
       for (final meaning in (row[1] as String).split(RegExp(r'[،,؛;–—/\-]'))) {
         final k = _key(meaning);
         if (k.length < 2 || k.length > 40 || k == _key(local) ||
-            k.split(' ').length > 3 || _word.allMatches(k).map((m) => m[0]).join(' ') != k) continue;
+            k.split(' ').length > 3 || _word.allMatches(k).map((m) => m[0]).join(' ') != k) {
+          continue;
+        }
         final options = index.putIfAbsent(k, () => <String>[]);
         if (!options.contains(local)) options.add(local);
       }
