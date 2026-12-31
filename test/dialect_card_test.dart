@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter/material.dart';
 import 'package:payamyar/screens/conversation_screen.dart' show ChatDialectHints;
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +6,9 @@ import 'package:payamyar/screens/dialect_card.dart';
 
 void main() {
   testWidgets('Persian chat offers local spellings and edits only the chosen occurrence', (tester) async {
+    // The full bundled dictionary decodes in a background isolate.
+    final dictionary = await tester.runAsync(() => rootBundle.loadString('assets/dialect.json'));
+    expect(dictionary, contains('اُو'));
     final input = TextEditingController();
     addTearDown(input.dispose);
     void type(String text, int cursor) {
