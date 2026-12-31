@@ -1311,10 +1311,17 @@ class ChatDialectHints extends StatelessWidget {
         if (!options.contains(local)) options.add(local);
       }
     }
+    _ready = index;
     return index;
   }
 
+  static Map<String, List<String>>? _ready;
   static final _dictionary = _load();
+
+  static Future<List<String>> suggestionsFor(String text) async {
+    final index = await _dictionary;
+    return List<String>.unmodifiable(index[_key(text)] ?? const <String>[]);
+  }
 
   static TextRange? _target(TextEditingValue v) {
     final s = v.selection;
@@ -1349,6 +1356,7 @@ class ChatDialectHints extends StatelessWidget {
       final lookup = _key(source);
       if (lookup.length < 2 || lookup.length > 40) return const SizedBox.shrink();
       return FutureBuilder<Map<String, List<String>>>(
+        initialData: _ready,
         future: _dictionary,
         builder: (context, snapshot) {
           final options = snapshot.data?[lookup];
