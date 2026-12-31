@@ -1,3 +1,4 @@
+import 'dart:convert' show jsonDecode;
 import 'dart:async' show Timer, unawaited;
 import 'chat_image_frame.dart';
 import 'failed_message_actions.dart';
@@ -1028,6 +1029,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             builder: (context, value, _) => value.text.isEmpty
                 ? const SizedBox.shrink()
                 : Padding(padding: const EdgeInsets.only(bottom: 3), child: SmsCounter(text: settings.withSignature(value.text)))),
+          ChatDialectHints(controller: input),
           // Send button on the right edge (LTR order for this row only; the composer stays RTL).
           Row(textDirection: TextDirection.ltr, crossAxisAlignment: CrossAxisAlignment.end, children: [
             // Composer pill: tools inside, typing area in the middle.
@@ -1279,4 +1281,98 @@ class _Bubble extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Reverse lookup uses only the bundled dictionary. Never send drafts to a server.
+class ChatDialectHints extends StatelessWidget {
+  const ChatDialectHints({super.key, required this.controller});
+  final TextEditingController controller;
+
+  static final _marks = RegExp(r'[\u064B-\u065F\u0670\u0640\u200C\u200D]');
+  static final _word = RegExp(r'[\u0621-\u063A\u0641-\u065F\u0670پچژکگیۀؤئ\u200C\u200D\u0640]+');
+  static String _key(String s) => s.replaceAll(_marks, '')
+      .replaceAll('ك', 'ک').replaceAll('ي', 'ی').replaceAll('ى', 'ی')
+      .trim().replaceAll(RegExp(r'\s+'), ' ');
+
+  static Future<Map<String, List<String>>> _load() async {
+    final rows = jsonDecode(await rootBundle.loadString('assets/dialect.json')) as List;
+    final index = <String, List<String>>{};
+    for (final row in rows) {
+      if (row is! List || row.length < 2 || row[0] is! String || row[1] is! String) continue;
+      final local = (row[0] as String).trim();
+      if (local.isEmpty || local.length > 40) continue;
+      for (final meaning in (row[1] as String).split(RegExp(r'[،,؛;–—/\-]'))) {
+        final k = _key(meaning);
+        if (k.length < 2 || k.length > 40 || k == _key(local) ||
+            k.split(' ').length > 3 || _word.allMatches(k).map((m) => m[0]).join(' ') != k) continue;
+        final options = index.putIfAbsent(k, () => <String>[]);
+        if (!options.contains(local)) options.add(local);
+      }
+    }
+    return index;
+  }
+
+  static final _dictionary = _load();
+
+  static TextRange? _target(TextEditingValue v) {
+    final s = v.selection;
+    if (!s.isValid || s.end > v.text.length) return null;
+    if (!s.isCollapsed) return TextRange(start: s.start, end: s.end);
+    final text = v.text;
+    var at = s.start;
+    while (at > 0 && RegExp(r'[ \t]').hasMatch(text[at - 1])) {
+      at--;
+    }
+    if (at == 0) return null;
+    var start = at, end = at;
+    while (start > 0 && _word.hasMatch(text[start - 1])) {
+      start--;
+    }
+    while (end < text.length && _word.hasMatch(text[end])) {
+      end++;
+    }
+    if (start == end || end - start > 42) return null;
+    if (start > 0 && RegExp(r'[a-zA-Z0-9۰-۹٠-٩@#/_]').hasMatch(text[start - 1])) return null;
+    if (end < text.length && RegExp(r'[a-zA-Z0-9۰-۹٠-٩_/]').hasMatch(text[end])) return null;
+    return TextRange(start: start, end: end);
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<TextEditingValue>(
+    valueListenable: controller,
+    builder: (context, v, _) {
+      final range = _target(v);
+      if (range == null) return const SizedBox.shrink();
+      final source = range.textInside(v.text);
+      final lookup = _key(source);
+      if (lookup.length < 2 || lookup.length > 40) return const SizedBox.shrink();
+      return FutureBuilder<Map<String, List<String>>>(
+        future: _dictionary,
+        builder: (context, snapshot) {
+          final options = snapshot.data?[lookup];
+          if (options == null || options.isEmpty) return const SizedBox.shrink();
+          return SizedBox(height: 48, child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            children: [
+              Center(child: Text('بشرویه‌ایِ «$source»', style: Theme.of(context).textTheme.labelMedium)),
+              for (final local in options)
+                Padding(padding: const EdgeInsetsDirectional.only(start: 6),
+                  child: ActionChip(
+                    label: Text(local, style: const TextStyle(fontSize: 16, height: 1.5)),
+                    tooltip: 'جایگزینی «$source» با «$local»',
+                    onPressed: v.text.length - source.length + local.length > 2000 ? null : () {
+                      if (controller.value != v) return;
+                      controller.value = TextEditingValue(
+                        text: v.text.replaceRange(range.start, range.end, local),
+                        selection: TextSelection.collapsed(offset: range.start + local.length),
+                      );
+                    },
+                  )),
+            ],
+          ));
+        },
+      );
+    },
+  );
 }
