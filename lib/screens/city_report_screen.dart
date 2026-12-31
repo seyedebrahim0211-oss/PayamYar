@@ -378,9 +378,11 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     if (!mounted || (pending == null && widget.store.android)) return; // The reason was already shown.
     // «گزارش‌های من» shows the undo window and the real sent/delivered state.
     retry?.cancel();
-    retry = Timer(const Duration(seconds: 25), () {
-      if (mounted && widget.store.android && tabs.index == 1) unawaited(_refreshStatuses());
-    });
+    if (widget.store.android) {
+      retry = Timer(const Duration(seconds: 25), () {
+        if (mounted && tabs.index == 1) unawaited(_refreshStatuses());
+      });
+    }
     setState(_clearForm);
     tabs.animateTo(1);
   }
