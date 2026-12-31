@@ -184,7 +184,10 @@ void main() {
     await tester.tap(find.text('ارسال'));
     await tester.pumpAndSettle();
     expect(store.messages.first.sender, '10001234');
-    expect(store.messages.first.body, 'گزارش ۱۳۷\nنوع: روشنایی\nمحل: خیابان امام\nشرح: چراغ خاموش است');
+    final sent = store.messages.first.body;
+    final proof = RegExp(r'^گزارش ۱۳۷ PY[a-f0-9]{64}\n');
+    expect(sent, matches(proof));
+    expect(sent.replaceFirst(proof, 'گزارش ۱۳۷\n'), 'گزارش ۱۳۷\nنوع: روشنایی\nمحل: خیابان امام\nشرح: چراغ خاموش است');
     expect(find.text('گزارش‌های من (۱)'), findsOneWidget);
     await tester.tap(find.text('روشنایی'));
     await tester.pumpAndSettle();
