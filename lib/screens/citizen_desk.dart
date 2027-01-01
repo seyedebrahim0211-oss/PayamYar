@@ -143,7 +143,7 @@ class _CitizenState extends State<CitizenDesk> {
         SelectableText(r.code,style:Theme.of(context).textTheme.titleLarge),
         if(data.isNotEmpty)...[
           LinearProgressIndicator(value:done?1:data['status']=='review'?0.55:0.15),
-          if(!done&&data['due'] is int&&data['due']>0)Text('مهلت رسیدگی • '+time(data['due'])),
+          if(!done&&data['due'] is int&&data['due']>0)Text('مهلت رسیدگی • ${time(data['due'])}'),
           for(final e in data['timeline'] as List) ListTile(leading:const Icon(Icons.check_circle_outline,color:Colors.teal),title:Text(e['text']),subtitle:Text(time(e['at']))),
           Text({'new':'ثبت شد','review':'در حال بررسی','done':'رفع شد','rejected':'رد شد'}[data['status']]??'',style:Theme.of(context).textTheme.titleMedium),
           if((data['note']??'')!='') SelectableText(data['note']),
