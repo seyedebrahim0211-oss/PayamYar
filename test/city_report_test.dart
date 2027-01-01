@@ -155,6 +155,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('city-137-card')));
     await tester.pumpAndSettle();
     expect(find.text('پیامکی'), findsOneWidget);
+    expect(find.text('افزودن عکس خرابی'), findsOneWidget);
+    await tester.tap(find.text('پیامکی'));
+    await tester.pumpAndSettle();
     expect(find.text('افزودن عکس خرابی'), findsNothing);
     await tester.tap(find.text('اینترنتی'));
     await tester.pumpAndSettle();

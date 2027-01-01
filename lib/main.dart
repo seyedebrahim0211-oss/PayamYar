@@ -1,3 +1,5 @@
+import 'screens/report_picture.dart';
+import 'dialect_store.dart';
 import 'dart:async' show Timer;
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
@@ -31,6 +33,7 @@ class _PayamYarState extends State<PayamYar> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if(state==AppLifecycleState.resumed)Dialects.refresh();
     if (state == AppLifecycleState.resumed && settings.autoNight && mounted) setState(() {});
   }
   final settings = AppSettings();
@@ -64,6 +67,7 @@ class _PayamYarState extends State<PayamYar> with WidgetsBindingObserver {
     store.settings = settings;
     settings.load();
     DialectPrefs.load();
+    WidgetsBinding.instance.addPostFrameCallback((_)=>Dialects.refresh());
     MessageRules.load();
     AppLock.instance.load();
     store.init();
@@ -135,7 +139,7 @@ class _PayamYarState extends State<PayamYar> with WidgetsBindingObserver {
               (settings.textScale * MediaQuery.textScalerOf(context).scale(16) / 16).clamp(0.85, 1.6).toDouble())),
             child: LockGate(
               lock: AppLock.instance,
-              child: BannerHost(store: store, settings: settings, child: child!),
+              child: RepaintBoundary(key:reportBoundary,child:BannerHost(store: store, settings: settings, child: child!)),
             ),
           ),
         ),

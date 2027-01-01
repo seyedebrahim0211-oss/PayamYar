@@ -1,3 +1,6 @@
+import 'report_picture.dart';
+import 'dialect_card.dart';
+import '../dialect_store.dart';
 import 'writing_options.dart';
 import 'dart:async' show Timer, unawaited;
 import 'dart:ui' show ImageFilter;
@@ -553,6 +556,12 @@ class _ConversationsPageState extends State<ConversationsPage> {
             centerTitle: true,
             titleSpacing: 8,
             toolbarHeight: 64,
+            leadingWidth: widget.archive||widget.simple?null:82,
+            leading:widget.archive||widget.simple?null:ValueListenableBuilder(valueListenable:Dialects.signal,builder:(context,_,child)=>TextButton(
+              onPressed:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>DialectCard(store:store))),
+              child:Column(mainAxisSize:MainAxisSize.min,children:[
+                Badge(isLabelVisible:Dialects.added>0,label:Text(Dialects.added>99?'۹۹+':Jalali.digits(Dialects.added)),child:const Icon(Icons.record_voice_over_outlined)),
+                const Flexible(child:FittedBox(child:Text('گویش',style:TextStyle(fontSize:12,fontWeight:FontWeight.bold))))]))),
             title: widget.archive || widget.simple
                 ? Text(widget.simple ? 'پیام‌ها' : 'بایگانی', textAlign: TextAlign.center)
                 : Semantics(
@@ -563,10 +572,10 @@ class _ConversationsPageState extends State<ConversationsPage> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('پیام‌یار',
+                          GestureDetector(onLongPress:()=>reportPage(context,store),child:const Text('پیام‌یار',
                             maxLines: 1, overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontFamily: 'Vazirmatn',
-                              fontWeight: FontWeight.w900, fontSize: 20)),
+                              fontWeight: FontWeight.w900, fontSize: 20))),
                           Text(unread > 0
                               ? '${Jalali.digits(unread)} گفتگوی خوانده‌نشده'
                               : 'پیام‌رسان هوشمند ایرانی',

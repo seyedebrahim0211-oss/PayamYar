@@ -1,3 +1,4 @@
+import 'report_picture.dart';
 import 'dart:async' show Timer, unawaited;
 import 'dart:convert' show jsonDecode, jsonEncode;
 import 'package:flutter/material.dart';
@@ -56,7 +57,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
   List<Map<String, String>> _contacts = const [];
   Map<String, int> _frequency = const {};
   List<Map<String, String>> _suggestions = const [];
-  Timer? _draftTimer;
+  Timer? _draftTimer, _paintTimer;
+  void _refreshBody(){
+    _paintTimer?.cancel();
+    _paintTimer=Timer(const Duration(milliseconds:200),(){if(mounted)setState((){});});
+  }
   final List<PendingSend> undoGroup = [];
   String lastSentBody = '';
   bool sending = false;
@@ -197,6 +202,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
 
   @override
   void dispose() {
+    _paintTimer?.cancel();
     _draftTimer?.cancel();
     unawaited(_flushDraft());
     to.dispose();
@@ -673,7 +679,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
-        actions: [Padding(padding: const EdgeInsetsDirectional.only(end: 12),
+        actions: [IconButton(tooltip:'گزارش مشکل این صفحه',onPressed:()=>reportPage(context,store),icon:const Icon(Icons.bug_report_outlined)),Padding(padding: const EdgeInsetsDirectional.only(end: 12),
           child: Center(child: Text('$count از $maxRecipients', style: Theme.of(context).textTheme.labelMedium)))],
         title: Text(widget.lockGroupRecipients ? 'ارسال به گروه: ${groupName.text}' : 'پیام جدید'),
       ),
@@ -694,7 +700,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
           else
           Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: scheme.surface, borderRadius: BorderRadius.circular(20)),
+            decoration: BoxDecoration(color: scheme.surfaceContainerLow, border:Border.all(color:scheme.outlineVariant),borderRadius: BorderRadius.circular(20)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Row(children: [
                 Expanded(child: TextField(
@@ -776,13 +782,13 @@ class _ComposeScreenState extends State<ComposeScreen> {
               ],
             ]),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 12),
 
           ChatDialectHints(controller:body,onEdit:(){_saveDraft();setState((){});}),
           TextField(
             controller: body,
             readOnly:sending,
-            onChanged: (_) { _saveDraft(); setState(() {}); },
+            onChanged: (_) { _saveDraft(); _refreshBody(); },
             maxLength: 2000,
             minLines: 4,
             // Grow with the text so the page scrolls; an inner scrollable field made the
@@ -790,7 +796,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
             maxLines: null,
             textAlignVertical: TextAlignVertical.top,
             decoration: const InputDecoration(
-              labelText: 'متن پیام',
+              filled:true,border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(20))),labelText: 'متن پیام',
               hintText: 'پیام خود را بنویسید…',
               alignLabelWithHint: true,
               counterText: '',
@@ -939,22 +945,11 @@ class _ComposeScreenState extends State<ComposeScreen> {
               ),
             ),
           ],
-          Align(alignment: AlignmentDirectional.centerStart,
-            child: TextButton.icon(
-              onPressed: () async {
-                final card = await selectContactForSms(context);
-                if (card == null || !mounted) return;
-                setState(() => _setBody(body.text.trim().isEmpty ? card : '${body.text}\n$card'));
-                _saveDraft();
-              },
-              icon: const Icon(Icons.contact_page_outlined),
-              label: const Text('افزودن کارت مخاطب به متن پیام'),
-            )),
           const SizedBox(height: 6),
-          Row(children: [
+          ValueListenableBuilder(valueListenable:body,builder:(context,value,child)=>Row(children: [
             Expanded(child: SmsCounter(text: store.settings?.withSignature(body.text)??body.text,price:store.settings?.smsPrice??0)),
             Text('${Jalali.digits(body.text.length)}/۲۰۰۰', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
-          ]),
+          ])),
           if (count > 1 && body.text.trim().isNotEmpty) Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Builder(builder: (_) {
@@ -968,9 +963,22 @@ class _ComposeScreenState extends State<ComposeScreen> {
             child: ExpansionTile(
               key: const ValueKey('compose-templates'),
               initiallyExpanded: false,
-              leading: const Icon(Icons.library_books_outlined),
-              title: const Text('پیام‌های آماده و مناسبتی'),
+              leading: const Icon(Icons.add_circle_outline_rounded),
+              title: const Text('ابزارهای پیام'),
+              subtitle: const Text('متن آماده، کارت مخاطب، نماد و ویرایش'),
               children: [
+          Align(alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: () async {
+                final card = await selectContactForSms(context);
+                if (card == null || !mounted) return;
+                setState(() => _setBody(body.text.trim().isEmpty ? card : '${body.text}\n$card'));
+                _saveDraft();
+              },
+              icon: const Icon(Icons.contact_page_outlined),
+              label: const Text('افزودن کارت مخاطب به متن پیام'),
+            )),
+
                 ListTile(
                   leading: const Icon(Icons.event_outlined),
                   title: const Text('پیشنهاد پیام مناسبتی'),
@@ -1075,7 +1083,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                 style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w800))),
             ]),
             const SizedBox(height: 6),
-            Text('حلقه دور فلش، مهلت لغو پیام را نشان می‌دهد. پاسخ مخاطبان در گفتگوی شخصی آن‌هاست.',
+            if(count>1&&MediaQuery.viewInsetsOf(context).bottom==0)Text('حلقه دور فلش، مهلت لغو پیام را نشان می‌دهد. پاسخ مخاطبان در گفتگوی شخصی آن‌هاست.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
           ]),

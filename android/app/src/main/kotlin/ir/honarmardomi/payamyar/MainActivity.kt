@@ -553,8 +553,21 @@ open class MainActivity : FlutterFragmentActivity() {
                                         .filter{it.confidence>=0.65f}.sortedByDescending{it.confidence}.map{it.text}
                                 } finally { model.close() }
                             }
+                            "reportJpeg" -> {
+                                val data=call.argument<ByteArray>("bytes")!!
+                                require(data.size<=20000000)
+                                val opts=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                                android.graphics.BitmapFactory.decodeByteArray(data,0,data.size,opts)
+                                require(opts.outWidth in 1..2048 && opts.outHeight in 1..2048)
+                                val image=android.graphics.BitmapFactory.decodeByteArray(data,0,data.size)!!
+                                try {
+                                    val stream=java.io.ByteArrayOutputStream()
+                                    check(image.compress(android.graphics.Bitmap.CompressFormat.JPEG,82,stream))
+                                    stream.toByteArray()
+                                } finally {image.recycle()}
+                            }
                             "citySave" -> {
-                                val f=android.util.AtomicFile(java.io.File(noBackupFilesDir,"city4"))
+                                val f=android.util.AtomicFile(citySlot(call.argument<Int>("slot") ?: 0))
                                 check(!f.baseFile.exists())
                                 val data=SecureVault.encryptIncoming(call.argument<String>("value")!!).toByteArray()
                                 val out=f.startWrite()
@@ -562,14 +575,14 @@ open class MainActivity : FlutterFragmentActivity() {
                                 true
                             }
                             "cityRead" -> {
-                                val f=android.util.AtomicFile(java.io.File(noBackupFilesDir,"city4"))
+                                val f=android.util.AtomicFile(citySlot(call.argument<Int>("slot") ?: 0))
                                 if(!f.baseFile.exists())null else {
                                     val raw=String(f.readFully(),Charsets.UTF_8)
                                     require(raw.startsWith("v2:"))
                                     SecureVault.decryptQueue(raw)
                                 }
                             }
-                            "cityClear" -> { android.util.AtomicFile(java.io.File(noBackupFilesDir,"city4")).delete();true }
+                            "cityClear" -> { android.util.AtomicFile(citySlot(call.argument<Int>("slot") ?: 0)).delete();true }
                             "boxList" -> { val safe=call.argument<Boolean>("private")==true; if(safe)needBio4(); LocalBox.list(this,safe) }
                             "boxRestore" -> { val key=call.argument<String>("key").orEmpty(); if(key.startsWith("safe_"))needBio4(); LocalBox.restore(this,key) }
                             "boxMove" -> { needBio4();LocalBox.move(this,call.argument<Number>("id")!!.toLong(),true) }
@@ -724,6 +737,11 @@ open class MainActivity : FlutterFragmentActivity() {
     }
 
     /** Read only the local contact thumbnail, never upload a photo or expose the full address book. */
+    private fun citySlot(slot:Int): java.io.File {
+        require(slot in 0..4)
+        return java.io.File(noBackupFilesDir,if(slot==0) "city4" else "city4_$slot")
+    }
+
     private fun contactPhoto(address: String): ByteArray? {
         if (!has(Manifest.permission.READ_CONTACTS) || address.isBlank()) return null
         if (phoneKey(address).length < 7) return null

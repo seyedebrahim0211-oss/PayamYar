@@ -50,12 +50,12 @@ class SupportService {
       .take(_maxTickets).toList(growable: false);
   }
   static Future<int> create({required String category, required String subject,
-      required String body, required String version}) async {
+      required String body, required String version,List<int>? screenshot}) async {
     final response = await http.post(base.resolve('tickets'),
       headers: {'Content-Type': 'application/json; charset=utf-8'},
       body: jsonEncode({'category': category, 'subject': subject,
-        'body': body, 'version': version}),
-    ).timeout(const Duration(seconds: 15));
+        'body': body, 'version': version,if(screenshot!=null)'screenshot':base64Encode(screenshot)}),
+    ).timeout(Duration(seconds:screenshot==null?15:45));
     if (response.statusCode != 201) {
       throw StateError('ثبت گزارش انجام نشد (${response.statusCode})');
     }

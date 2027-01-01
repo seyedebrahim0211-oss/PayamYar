@@ -1,3 +1,6 @@
+import 'package:url_launcher/url_launcher.dart';
+import '../contacts/contacts_data.dart' show ContactsBridge;
+import '../city_report.dart';
 import 'dart:math' show Random;
 import 'dart:async';
 import 'dart:convert';
@@ -19,11 +22,12 @@ class _Denied implements Exception {
  _Denied(this.message,this.status);
 }
 Future<Map> staffRequest(String op,{String? token,Map<String,String> args=const {}}) async {
+ final installation=token==null?null:await Vault.get('staff_install5');
  final req=http.Request('POST',Uri.https('honarmardomi.ir','/wp-json/payamyar-137/v1/staff'))
   ..followRedirects=false
   ..headers.addAll({'User-Agent':'PayamYarDesk/5 Android','Content-Type':'application/json; charset=utf-8',if(token!=null)'X-Payamyar-Session':token})
-  ..bodyBytes=utf8.encode(jsonEncode({'op':op,...args}));
- final response=await req.send().then(http.Response.fromStream).timeout(const Duration(seconds:20));
+  ..bodyBytes=utf8.encode(jsonEncode({'op':op,'api':'51',if(installation!=null)'install':installation,...args}));
+ final response=await req.send().then(http.Response.fromStream).timeout(Duration(seconds:op=='upload'?60:20));
  final result=jsonDecode(utf8.decode(response.bodyBytes)) as Map;
  if(response.statusCode!=200)throw _Denied(result['message']??'سرویس در دسترس نیست',response.statusCode);
  return result;
@@ -77,7 +81,9 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
   await Vault.put('staff_install5',key);return key;
  }
  Map? data;
- bool busy=false,bio=false;
+ bool busy=false,bio=false,picking=false;
+ int days=0;
+ String? focusCase;
  String notice='';
  Timer? idle,refresh;
  int generation=0;
@@ -104,7 +110,7 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
  }
  @override
  void didChangeAppLifecycleState(AppLifecycleState state){
-  if(state==AppLifecycleState.paused)lock();
+  if(state==AppLifecycleState.paused&&!picking&&token!=null)lock();
  }
  @override
  void dispose(){
@@ -172,7 +178,7 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
  Future<void> action(String op,String title,{Map<String,String> args=const {},bool admin=false,bool note=false})async{
   final current=token;
   if(current==null||busy)return;
-  String value='',hours='24';
+  String value='',hours='24',priority='عادی';
   final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(title),
    content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
     if(op=='freeze')const Text('همه نشست‌ها بسته می‌شوند. فقط مدیرکل می‌تواند دوباره وارد شود و قفل را بردارد.'),
@@ -182,7 +188,8 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
    ]),
    if(admin||note)TextField(obscureText:admin,enableSuggestions:!admin,autocorrect:!admin,
      onChanged:(v)=>value=v,decoration:InputDecoration(labelText:admin?'تأیید با رمز مدیرکل':'توضیحات')),
-    if(op=='assign')TextFormField(initialValue:'24',keyboardType:TextInputType.number,onChanged:(v)=>hours=v,
+    if(op=='assign')DropdownButtonFormField<String>(initialValue:priority,items:[for(final v in ['عادی','فوری','بحرانی'])DropdownMenuItem(value:v,child:Text(v))],onChanged:(v)=>priority=v??priority,decoration:const InputDecoration(labelText:'اولویت')),
+    if(op=='assign'||op=='fix'||op=='grant_time')TextFormField(initialValue:'24',keyboardType:TextInputType.number,onChanged:(v)=>hours=v,
       decoration:const InputDecoration(labelText:'مهلت به ساعت')),
    ])),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('انصراف')),
     FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('تأیید'))]));
@@ -194,7 +201,7 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
    if(!mounted||send!=true||current!=token)return;
   }
   await act(()async{
-   await staffRequest(op,token:current,args:{...args,if(admin)'pass':value,if(note)'note':value,if(op=='assign')'hours':hours});
+   await staffRequest(op,token:current,args:{...args,if(admin)'pass':value,if(note)'note':value,if(op=='assign'||op=='fix'||op=='grant_time')'hours':hours,if(op=='assign')'priority':priority});
    if(!mounted||token!=current)return;
    if(['freeze','resume','logout','all'].contains(op)||op=='revoke'&&args['id']==data?['id']){
     await Vault.remove(_key);_verified.value=false;bio=false;lock();return;
@@ -202,26 +209,100 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
    await load();
   });
  }
+ Future<void> upload(Map<String,String> args,String slot)async{
+  if(busy||token==null)return;
+  final key=token;
+  final camera=await showDialog<bool>(context:context,builder:(ctx)=>SimpleDialog(title:Text(slot=='before'?'عکس قبل':'عکس بعد'),children:[
+   SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,true),child:const Text('دوربین')),
+   SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,false),child:const Text('انتخاب از گوشی'))]));
+  if(camera==null||!mounted||token!=key)return;
+  await act(()async{
+   picking=true;
+   Uint8List? bytes;
+   try{bytes=await (camera?ContactsBridge.takePhoto():ContactsBridge.pickPhoto());}
+   finally{picking=false;}
+   final img=bytes;
+   if(img==null||!mounted||key!=token)return;
+   if(!CityReportService.isJpeg(img)||img.length>CityReportService.maxPhotoBytes){notice='حجم یا نوع عکس نامعتبر است.';return;}
+   if(!mounted||key!=token)return;
+   final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:Text(slot=='before'?'ثبت عکس قبل':'ثبت یا جایگزینی عکس بعد'),content:Image.memory(img),actions:[
+    TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('لغو')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ثبت تصویر'))]));
+   if(!mounted||key!=token||ok!=true)return;
+   await staffRequest('upload',token:key,args:{...args,'slot':slot,'jpeg':base64Encode(img)});
+   if(mounted&&key==token){notice='تصویر ثبت شد.';await load();}
+  });
+ }
+ Widget dashboard(List reports){
+  final now=DateTime.now().millisecondsSinceEpoch~/1000;
+  final list=reports.where((r)=>days==0||now-(r['created'] as int? ??0)<days*86400).toList();
+  bool late(dynamic r)=>r['late']==true;
+  final units=<String,List>{},people=<String,int>{};
+  final points=<Map>[];
+  for(final r in list){
+   (units[r['unit']??'بدون ارجاع']??=[]).add(r);
+   if(late(r))people.update(r['owner'],(v)=>v+1,ifAbsent:()=>1);
+   if(double.tryParse(r['lat'].toString())!=null&&double.tryParse(r['lng'].toString())!=null)points.add(r);
+  }
+  final ranking=people.keys.toList()..sort((a,b)=>people[b]!.compareTo(people[a]!));
+  return ExpansionTile(title:const Text('عملکرد و نقشه گزارش‌ها'),children:[
+   Wrap(spacing:4,children:[for(final period in [0,1,7,30])ChoiceChip(label:Text(period==0?'همه':Jalali.digits(period)+' روز'),selected:days==period,onSelected:(_)=>setState((){days=period;focusCase=null;}))]),
+   ListTile(title:Text('ورودی '+Jalali.digits(list.length)+' • دارای تأخیر '+Jalali.digits(list.where(late).length))),
+   for(final entry in units.entries)Builder(builder:(_){
+    final done=entry.value.where((r)=>r['status']=='done').length;
+    return ListTile(title:Text(entry.key+' • رفع '+Jalali.digits(done)+' از '+Jalali.digits(entry.value.length)),subtitle:LinearProgressIndicator(value:done/entry.value.length));
+   }),
+   for(final name in ranking.take(5))ListTile(dense:true,title:Text(name),trailing:Text(Jalali.digits(people[name]!)+' با تأخیر')),
+   if(points.isEmpty)const Text('گزارش دارای مختصات در این بازه وجود ندارد.')else ...[
+    const Text('پراکندگی نسبی • شمال بالا • برای دیدن پرونده روی نقطه بزنید'),
+    LayoutBuilder(builder:(context,box){
+     double xy(Map r,String field)=>double.parse(r[field].toString());
+     double ratio(Map r,String field){
+      final v=points.map((e)=>xy(e,field)).toList()..sort();
+      return v.first==v.last ? 0.5 : (xy(r,field)-v.first)/(v.last-v.first);
+     }
+     return Container(height:210,color:Theme.of(context).colorScheme.surfaceContainerLow,child:Stack(children:[
+      for(final r in points)Positioned(left:(box.maxWidth-44).clamp(0,box.maxWidth)*ratio(r,'lng'),top:166*(1-ratio(r,'lat')),child:IconButton(tooltip:r['title'],onPressed:()=>setState(()=>focusCase=r['id'].toString()),icon:Icon(Icons.location_on,color:late(r)?Colors.red:Colors.teal)))
+     ]));
+    }),
+   ],
+  ]);
+ }
  Widget report(Map r,List users){
   final args={'id':r['id'].toString(),'version':r['version'].toString()};
-  return ExpansionTile(title:Text(r['title']),subtitle:Text([r['label'],r['owner'],date(r['due'])].join(' • ')),
+  return ExpansionTile(key:PageStorageKey('report-'+r['id'].toString()),title:Text(r['title']),subtitle:Text([r['label'],r['owner'],date(r['due'])].join(' • ')),
    children:[
-    ListTile(title:SelectableText(r['text'])),
+    ListTile(title:SelectableText(r['text']),subtitle:Text([r['priority'],r['unit'],if(r['late']==true)'با تأخیر'].whereType<String>().join(' • '))),
+    if(r['lat']?.toString().isNotEmpty==true&&r['lng']?.toString().isNotEmpty==true)
+      TextButton.icon(icon:const Icon(Icons.directions),label:const Text('باز کردن موقعیت در نقشه'),onPressed:()=>launchUrl(Uri.https('maps.google.com','/',{'q':r['lat'].toString()+','+r['lng'].toString()}),mode:LaunchMode.externalApplication)),
+    if(r['extension']?.toString().isNotEmpty==true)ListTile(title:const Text('درخواست تمدید'),subtitle:Text(r['extension']),trailing:r['grant']==true?TextButton(onPressed:()=>action('grant_time','تمدید به ساعت • صفر برای رد',args:args),child:const Text('بررسی')):null),
+    for(final msg in r['messages']??[])ListTile(dense:true,title:Text(msg['who']),subtitle:Text(msg['text'])),
+    Wrap(children:[for(final slot in ['before','after'])if(r[slot]==true)
+     TextButton.icon(icon:const Icon(Icons.image_outlined),label:Text(slot=='before'?'عکس قبل':'عکس بعد'),onPressed:()=>act(()async{
+       final key=token;
+       final result=await staffRequest('view_photo',token:key,args:{...args,'slot':slot});
+       if(!mounted||key!=token)return;
+       await showDialog<void>(context:context,builder:(ctx)=>Dialog(child:InteractiveViewer(child:Image.memory(base64Decode(result['jpeg'])))));
+     }))]),
+
     Wrap(children:[
       if(r['reply'])TextButton(onPressed:()=>action('respond','پاسخ به شهروند',note:true,args:args),child:const Text('پاسخ')),
       if(r['work'])...[
        if(!['ack','start'].contains(r['stage']))TextButton(onPressed:()=>action('ack','تأیید دریافت',args:args),child:const Text('دریافت شد')),
        if(r['stage']!='start')TextButton(onPressed:()=>action('start','آغاز کار',args:args),child:const Text('شروع کار')),
+       if(r['before']!=true)TextButton(onPressed:()=>upload(args,'before'),child:const Text('ثبت عکس قبل')),
+       TextButton(onPressed:()=>upload(args,'after'),child:const Text('ثبت عکس بعد')),
+       if(r['extension']=='')TextButton(onPressed:()=>action('extend','دلیل تمدید مهلت',note:true,args:args),child:const Text('درخواست تمدید')),
        if(r['photos']==true)TextButton(onPressed:()=>action('check_work','شرح اقدام برای تأیید مدیر',note:true,args:args),child:const Text('درخواست تأیید')),
        TextButton(onPressed:()=>action('back','درخواست ارجاع مجدد',note:true,args:args),child:const Text('ارجاع مجدد')),
       ],
-      if(r['work']&&r['photos']!=true)const Text('برای تأیید نهایی، ثبت عکس قبل و بعد در کارتابل وب لازم است.'),
+      if(r['work']&&r['photos']!=true)const Text('برای تأیید نهایی، هر دو عکس قبل و بعد را ثبت کنید.'),
       if(r['review'])...[
-       TextButton(onPressed:()=>action('done','تأیید نهایی',note:true,args:args),child:const Text('تأیید نهایی')),
+       TextButton(onPressed:()=>action('done','تأیید نهایی و پاسخ قابل نمایش به شهروند',note:true,args:args),child:const Text('تأیید نهایی')),
        TextButton(onPressed:()=>action('fix','نیازمند اصلاح',note:true,args:args),child:const Text('اصلاح')),
       ],
     ]),
-    if(r['assign'])PopupMenuButton<String>(onSelected:(owner)=>action('assign','ارجاع درخواست',args:{...args,'owner':owner}),
+    if(r['assign']&&!users.any((u)=>u['active']==true&&['worker','lead'].contains(u['role'])))const ListTile(title:Text('هنوز مسئول واحد یا نیروی اجرایی فعال تعریف نشده است.')),
+    if(r['assign']&&users.any((u)=>u['active']==true&&['worker','lead'].contains(u['role'])))PopupMenuButton<String>(onSelected:(owner)=>action('assign','ارجاع درخواست',args:{...args,'owner':owner}),
      itemBuilder:(_)=>[for(final u in users)if(u['active']==true&&['worker','lead'].contains(u['role']))
       PopupMenuItem(value:u['phone'] as String,child:Text(u['name']))],child:const ListTile(title:Text('ارجاع به همکار'),trailing:Icon(Icons.person_add_alt))),
     if(r['first']>0)ListTile(title:Text('اولین پاسخ • ${date(r['first'])}')),
@@ -273,8 +354,10 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
       ExpansionTile(title:const Text('رویدادهای مدیریت'),children:[for(final row in d['log'])ListTile(title:Text(row))]),
       TextButton(onPressed:()=>action(d['frozen']?'resume':'freeze',d['frozen']?'رفع قفل':'قفل اضطراری',admin:true),child:Text(d['frozen']?'رفع قفل':'قفل اضطراری')),
      ]),
+     if(['mayor','manager','dispatch','audit','lead'].contains(d['role']))dashboard(reports),
      if(reports.isEmpty)const ListTile(title:Text('درخواستی برای نمایش نیست.')),
-     for(final r in reports)report(r,d['users']),
+     if(focusCase!=null)ActionChip(label:const Text('نمایش همه پرونده‌ها'),onPressed:()=>setState(()=>focusCase=null)),
+     for(final r in reports)if(focusCase==null||focusCase==r['id'].toString())report(r,d['users']),
     ],
    ]))));
  }

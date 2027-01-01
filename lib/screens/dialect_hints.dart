@@ -3,14 +3,23 @@ part of 'conversation_screen.dart';
 typedef _Hit = ({int start,int end,String key,List<String> words});
 
 class _Hints extends State<ChatDialectHints> {
+ String? lastText;
+ Lexicon? source;
+ Object? hidden;
+ List<_Hit> cached=[];
  bool expanded=true;
  String? dismissed;
  TextEditingValue? before;
  String? after;
  final choices=<String,String>{};
+ @override
+ void initState(){super.initState();widget.controller.addListener(onChange);}
+ void onChange(){if(widget.controller.text.isEmpty){dismissed=null;before=null;after=null;choices.clear();}}
+ @override
+ void dispose(){widget.controller.removeListener(onChange);super.dispose();}
  static final invalid=RegExp(r'[a-zA-Z0-9۰-۹٠-٩@#/_]');
  static final gap=RegExp(r'^[ \t]+$');
- List<_Hit> find(String s, Map<String,List<String>> index){
+ List<_Hit> find(String s, Lexicon index){
    final tokens=ChatDialectHints._word.allMatches(s).toList();
    final hits=<_Hit>[];
    for(int i=0;i<tokens.length;i++){
@@ -22,7 +31,7 @@ class _Hints extends State<ChatDialectHints> {
        final b=tokens[j].end;
        if(b<s.length&&invalid.hasMatch(s[b]))continue;
        final key=ChatDialectHints._key(s.substring(a,b));
-       final words=index[key];
+       final words=index.lookup(key);
        if(words!=null&&!DialectPrefs.hidden.contains(key)){
          best=(start:a,end:b,key:key,words:words);
        }
@@ -65,11 +74,16 @@ class _Hints extends State<ChatDialectHints> {
    widget.onEdit?.call();
  }
  @override
- Widget build(BuildContext context)=>ListenableBuilder(listenable:DialectPrefs.signal,builder:(context,_)=>ValueListenableBuilder(
+ Widget build(BuildContext context)=>ListenableBuilder(listenable:Listenable.merge([DialectPrefs.signal,Dialects.signal]),builder:(context,_)=>ValueListenableBuilder(
    valueListenable:widget.controller,builder:(context,v,_)=>FutureBuilder(
-   future:ChatDialectHints._dictionary,initialData:ChatDialectHints._ready,builder:(context,snap){
+   future:Dialects.load(),initialData:Dialects.current,builder:(context,snap){
     if(!DialectPrefs.enabled||v.text.isEmpty||snap.data==null||dismissed==v.text)return const SizedBox.shrink();
-    final hits=find(v.text,snap.data!);
+    if(lastText!=v.text||source!=snap.data||hidden!=DialectPrefs.signal.value){
+     lastText=v.text;source=snap.data;hidden=DialectPrefs.signal.value;
+     cached=find(v.text,snap.data!);
+    }
+    final hits=cached;
+    final precise=hits.where((h)=>snap.data!.exact.containsKey(h.key)).toList();
     final undo=after==v.text&&before!=null;
     if(hits.isEmpty&&!undo)return const SizedBox.shrink();
     final unique=<String,_Hit>{for(final h in hits)h.key:h};
@@ -87,12 +101,12 @@ class _Hints extends State<ChatDialectHints> {
             if(widget.controller.text!=after)return;
             after=null;widget.controller.value=before!;widget.onEdit?.call();
           }),
-          if(hits.isNotEmpty)TextButton(child:const Text('پیش‌نمایش'),onPressed:()async{
+          if(precise.isNotEmpty)TextButton(child:const Text('پیش‌نمایش'),onPressed:()async{
             final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(title:const Text('به گویش خودمون'),
-              content:SingleChildScrollView(child:Text(replace(v,hits).text)),
+              content:SingleChildScrollView(child:Text(replace(v,precise).text)),
               actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('فعلاً نه')),
                 FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('جایگزینی همه'))]));
-            if(ok==true&&mounted)apply(v,hits);
+            if(ok==true&&mounted)apply(v,precise);
           }),
           IconButton(tooltip:'بستن',icon:const Icon(Icons.close,size:18),onPressed:()=>setState(()=>dismissed=v.text)),
         ]),
@@ -107,7 +121,15 @@ class _Hints extends State<ChatDialectHints> {
                 const PopupMenuItem(value:'hide',child:Text('دیگر پیشنهاد نده'))],
                 child:Padding(padding:const EdgeInsets.all(8),child:Text('${h.key} ‹',style:theme.textTheme.labelMedium))),
               for(final w in h.words)Padding(padding:const EdgeInsetsDirectional.only(end:5),
-                child:ActionChip(label:Text(w),onPressed:(){choices[h.key]=w;apply(v,[h]);})),
+                child:ActionChip(label:Text(w),tooltip:snap.data!.definitions[w],onPressed:()async{
+                 if(!snap.data!.exact.containsKey(h.key)){
+                  final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+                   title:Text(w),content:Text(snap.data!.definitions[w]??''),
+                   actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('انصراف')),
+                   FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text('جایگزین «${h.key}» شود'))]));
+                  if(!mounted||yes!=true)return;
+                 }
+                 choices[h.key]=w;apply(v,[h]);})),
             ]);
           })),
       ])));

@@ -103,6 +103,7 @@ class AppLock extends ChangeNotifier {
   }
 
   int _privatePages=0;
+  bool get canCapture=>!secureScreen&&!enabled&&!locked&&_privatePages==0;
   Future<void> protectPage(bool enter)async{
     if(enter){_privatePages++;}else if(_privatePages>0){_privatePages--;}
     await _applySecure();

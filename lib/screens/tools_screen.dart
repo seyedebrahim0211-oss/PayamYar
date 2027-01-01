@@ -65,7 +65,7 @@ class ToolsScreen extends StatelessWidget {
           SettingsTile(icon: Icons.cake_outlined, color: brown, title: 'تولد مخاطبین',
             onTap: () => open(BirthdaysScreen(store: store))),
           SettingsTile(icon: Icons.auto_stories_rounded, color: brown, title: 'واژه‌نامه و گویش بشرویه',
-            onTap: () => open(const DialectCard())),
+            onTap: () => open(DialectCard(store:store))),
         ]),
         SettingsGroup(title: 'گوشی و پشتیبانی', children: [
           SettingsTile(icon: Icons.battery_charging_full_rounded, color: green, title: 'راهنمای باتری این گوشی',
