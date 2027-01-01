@@ -1,34 +1,41 @@
 import 'dart:async';
 import '../sms_bridge.dart';
-import '../message_search.dart';
+
 import '../jalali.dart';
 import 'dart:convert';
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter/foundation.dart';
+import '../dialect_store.dart';
+import '../app_store.dart';
+import 'compose_screen.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+
 import 'package:html/parser.dart' as html;
-import 'package:http/http.dart' as http;
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _source = 'https://honarmardomi.ir/gooyesh-boshruyeh/';
 
 bool _officialAudio(String address) {
   final uri = Uri.tryParse(address);
-  return uri != null && uri.scheme == 'https' &&
-      uri.host == 'honarmardomi.ir' && uri.userInfo.isEmpty;
+  return uri != null &&
+      uri.scheme == 'https' &&
+      uri.host == 'honarmardomi.ir' &&
+      uri.userInfo.isEmpty;
 }
 
 /// Preserve phrases and distinct meanings, including entries without recordings.
 List<List<String>> dialectEntries(String body) {
   final entries = <List<String>>[];
   final seen = <String>{};
-  for (final card in html.parse(body).querySelectorAll('article[data-kind="word"]')) {
+  for (final card
+      in html.parse(body).querySelectorAll('article[data-kind="word"]')) {
     final word = card.querySelector('h3')?.text.trim() ?? '';
     final meaning = card.querySelector('.gy-mean')?.text.trim() ?? '';
     final url = card.querySelector('[data-au]')?.attributes['data-au'] ?? '';
-    if (word.isNotEmpty && seen.add(jsonEncode([word, meaning, _officialAudio(url) ? url : '']))) {
+    if (word.isNotEmpty &&
+        seen.add(jsonEncode([word, meaning, _officialAudio(url) ? url : '']))) {
       final audio = _officialAudio(url) ? url : '';
       entries.add([word, meaning, audio]);
     }
@@ -36,291 +43,387 @@ List<List<String>> dialectEntries(String body) {
   return entries;
 }
 
-class DialectCard extends StatefulWidget {
-  const DialectCard({super.key});
-
-  @override
-  State<DialectCard> createState() => _DialectCardState();
+Future<void> contribute(BuildContext context, String mode,
+    [String ref = '']) async {
+  try {
+    final uri = Uri.parse(_source).replace(queryParameters: {
+      'py_contribute': mode,
+      if (ref.isNotEmpty) 'ref': ref
+    }, fragment: 'gy-contribution');
+    if (await launchUrl(uri, mode: LaunchMode.inAppBrowserView)) return;
+  } catch (_) {}
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('باز کردن فرم سایت ممکن نشد. اینترنت را بررسی کنید.')));
+  }
 }
 
-class _DialectCardState extends State<DialectCard> with WidgetsBindingObserver {
-  final _client = http.Client();
-  String _query = '';
-  AudioPlayer? _player;
-  StreamSubscription<void>? _completion;
-  Timer? _midnight;
-  Timer? _searchDebounce;
-  List<List<String>> _entries = const [];
-  bool _playing = false;
-  int? _playingIndex;
-  int _generation = 0;
-  int? _day;
+class DialectCard extends StatefulWidget {
+  const DialectCard({super.key, this.store});
+  final AppStore? store;
+  @override
+  State<DialectCard> createState() => _Dialect();
+}
 
-  int get _today {
-    final now = DateTime.now();
-    return DateTime.utc(now.year, now.month, now.day)
-        .millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
-  }
-
+class _Dialect extends State<DialectCard> with WidgetsBindingObserver {
+  AudioPlayer? audio;
+  Timer? delay;
+  final favorites = <String>{};
+  String query = '', filter = 'همه', letter = '', playing = '';
+  int generation = 0;
+  List<int> results = [];
+  Lexicon? lex;
+  String key(List<String> r) => r[3].isEmpty ? r[0] : r[3];
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _refresh();
+    Dialects.signal.addListener(update);
+
+    start();
+  }
+
+  Future<void> start() async {
+    await Dialects.load();
+    if (!mounted) return;
+    update();
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    favorites.addAll(prefs.getStringList('dialect.favorites') ?? []);
+    update();
+    await Dialects.refresh(force: true);
+    if (mounted) await Dialects.seen();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _day != _today) _refresh();
-    if (state == AppLifecycleState.paused && _playing) _stop();
-  }
-
-  Future<void> _refresh() async {
-    final generation = ++_generation;
-    final day = _today;
-
-    _day = day;
-    final now = DateTime.now();
-    _midnight?.cancel();
-    _midnight = Timer(DateTime(now.year, now.month, now.day + 1).difference(now), _refresh);
-    if (_playing) await _stop();
-
-    void display(List<List<String>> entries) {
-      if (!mounted || generation != _generation || entries.isEmpty) return;
-      setState(() => _entries = entries);
+    if (state == AppLifecycleState.paused) {
+      generation++;
+      audio?.stop();
+      if (mounted) setState(() => playing = '');
     }
+    if (state == AppLifecycleState.resumed) Dialects.refresh(force: true);
+  }
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getString('dialect.dictionary.v2.entries');
-      final raw = saved ?? await rootBundle.loadString('assets/dialect.json');
-      final decoded = jsonDecode(raw) as List;
-      final entries = decoded.map((v) => List<String>.from(v as List))
-          .where((v) => v.length >= 3 && v[0].isNotEmpty).toList();
-      display(entries);
-      if (!mounted || generation != _generation ||
-          prefs.getInt('dialect.dictionary.v2.day') == day) {
-        return;
+  void update() {
+    if (!mounted) return;
+    final db = lex = Dialects.current;
+    if (db == null) return;
+    final ids = <int>[];
+    for (int i = 0; i < db.rows.length; i++) {
+      final r = db.rows[i];
+      if (query.isNotEmpty && !db.search[i].contains(query)) continue;
+      if (letter.isNotEmpty &&
+          !dialectKey(r[0]).replaceFirst('آ', 'ا').startsWith(letter)) {
+        continue;
       }
-      final response = await _client.get(Uri.parse(_source))
-          .timeout(const Duration(seconds: 12));
-      if (response.statusCode != 200) return;
-      final current = await compute(dialectEntries, utf8.decode(response.bodyBytes));
-      if (!mounted || generation != _generation || current.isEmpty) return;
-      await prefs.setString('dialect.dictionary.v2.entries', jsonEncode(current));
-      await prefs.setInt('dialect.dictionary.v2.day', day);
-      display(current);
-    } catch (_) {
-      // Previously validated cached words stay available offline.
+      if (filter == 'صوتی' && r[2].isEmpty ||
+          filter == 'نشان‌شده' && !favorites.contains(key(r))) {
+        continue;
+      }
+      ids.add(i);
     }
+    if (filter == 'تازه‌ها') {
+      ids.sort((a, b) => (int.tryParse(db.rows[b][3]) ?? 0)
+          .compareTo(int.tryParse(db.rows[a][3]) ?? 0));
+    } else {
+      ids.sort((a, b) => db.search[a].compareTo(db.search[b]));
+    }
+    setState(() => results = ids);
   }
 
-  Future<void> _stop() async {
-    if (mounted) setState(() => _playing = false);
-    await _player?.stop();
-  }
-
-  Future<void> _listen(int index) async {
-    if (index < 0 || index >= _entries.length) return;
+  Future<void> listen(String url) async {
+    final cycle = ++generation;
     try {
-      if (_playing) {
-        await _stop();
-        if (_playingIndex == index) return;
+      if (audio == null) {
+        audio = AudioPlayer();
+        audio!.onPlayerComplete.listen((_) {
+          if (mounted) setState(() => playing = '');
+        });
       }
-      final address = _entries[index][2];
-      if (!_officialAudio(address)) return;
-      final player = _player ??= AudioPlayer();
-      _completion ??= player.onPlayerComplete.listen((_) {
-        if (mounted) {
-          setState(() => _playing = false);
-        }
-      });
-      setState(() { _playing = true; _playingIndex = index; });
-      await player.play(UrlSource(address)).timeout(const Duration(seconds: 15));
+      final player = audio!;
+      await player.stop();
+      if (!mounted || generation != cycle) return;
+      setState(() => playing = playing == url ? '' : url);
+      if (playing != '') {
+        await player.play(UrlSource(url)).timeout(const Duration(seconds: 15));
+      }
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _playing = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('پخش تلفظ ممکن نشد. اتصال اینترنت را بررسی کنید.')));
+      if (!mounted || generation != cycle) return;
+      setState(() => playing = '');
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('پخش تلفظ ممکن نشد.')));
     }
   }
 
   @override
   void dispose() {
+    generation++;
+    delay?.cancel();
+    Dialects.signal.removeListener(update);
     WidgetsBinding.instance.removeObserver(this);
-    _midnight?.cancel();
-    _searchDebounce?.cancel();
-
-    _client.close();
-    _completion?.cancel();
-    _player?.dispose();
+    audio?.dispose();
     super.dispose();
   }
 
-  void _search(String value) {
-    _searchDebounce?.cancel();
-    final normalized = MessageSearch.normalize(value.trim());
-    _searchDebounce = Timer(const Duration(milliseconds: 140), () {
-      if (mounted) setState(() => _query = normalized);
-    });
+  Widget card(List<String> r) {
+    final c = Theme.of(context).colorScheme;
+    final id = key(r);
+    final saved = favorites.contains(id);
+    return Card(
+        margin: const EdgeInsets.only(bottom: 12),
+        elevation: 0,
+        color: c.surface,
+        shape: RoundedRectangleBorder(
+            side: BorderSide(color: c.outlineVariant),
+            borderRadius: BorderRadius.circular(22)),
+        child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(children: [
+                    Expanded(
+                        child: Text(r[0],
+                            style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w900,
+                                color: c.primary))),
+                    IconButton(
+                        tooltip: saved ? 'حذف نشان' : 'نشان کردن',
+                        icon: Icon(
+                            saved ? Icons.bookmark : Icons.bookmark_border,
+                            color: c.primary),
+                        onPressed: () async {
+                          if (!favorites.remove(id)) favorites.add(id);
+                          update();
+                          (await SharedPreferences.getInstance()).setStringList(
+                              'dialect.favorites', favorites.toList());
+                        }),
+                    IconButton(
+                        tooltip: 'اشتراک‌گذاری',
+                        onPressed: () => SmsBridge.shareText(
+                            [
+                              r[0],
+                              r[1],
+                              if (r[5] != '') r[5],
+                              if (r[2] != '') r[2],
+                              _source
+                            ].join('\n'),
+                            subject: 'گویش بشرویه'),
+                        icon: const Icon(Icons.ios_share)),
+                  ]),
+                  if (r[4] != '')
+                    Text(r[4], style: TextStyle(color: c.tertiary)),
+                  Text(r[1],
+                      style: const TextStyle(height: 1.75, fontSize: 16)),
+                  if (r[5] != '')
+                    Container(
+                        margin: const EdgeInsets.only(top: 10),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                            color: c.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(14)),
+                        child: Text('«${r[5]}»')),
+                  const Divider(height: 22),
+                  Wrap(
+                      spacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (r[2] != '')
+                          FilledButton.tonalIcon(
+                              onPressed: () => listen(r[2]),
+                              icon: Icon(playing == r[2]
+                                  ? Icons.stop_circle
+                                  : Icons.play_circle_fill),
+                              label: Text(playing == r[2] ? 'توقف' : 'تلفظ')),
+                        TextButton.icon(
+                            onPressed: () => contribute(context, 'audio', id),
+                            icon: const Icon(Icons.mic_none),
+                            label: const Text('صدای من')),
+                        IconButton(
+                            tooltip: 'پیشنهاد اصلاح',
+                            onPressed: () => contribute(context, 'edit', id),
+                            icon: const Icon(Icons.edit_outlined)),
+                        if (widget.store != null)
+                          IconButton(
+                              tooltip: 'استفاده در پیام',
+                              onPressed: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                      builder: (_) => ComposeScreen(
+                                          store: widget.store!,
+                                          initialBody: r[0]))),
+                              icon: const Icon(Icons.sms_outlined)),
+                      ])
+                ])));
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final reduceMotion = MediaQuery.of(context).disableAnimations;
-    final results = <int>[
-      for (var i = 0; i < _entries.length; i++)
-        if (_query.isEmpty ||
-            MessageSearch.normalize('${_entries[i][0]} ${_entries[i][1]}').contains(_query)) i,
-    ];
+    final db = lex;
+    final c = Theme.of(context).colorScheme;
+    final last = Dialects.checked;
     return Scaffold(
-      appBar: AppBar(
-        centerTitle: true,
-        title: const Text('واژه‌نامه بشرویه',
-          style: TextStyle(fontWeight: FontWeight.w900)),
-      ),
-      body: SafeArea(child: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              gradient: LinearGradient(colors: [
-                scheme.primaryContainer.withValues(alpha: .85),
-                scheme.tertiaryContainer.withValues(alpha: .55),
-              ]),
-              border: Border.all(color: scheme.primary.withValues(alpha: .2)),
-            ),
-            child: Row(children: [
-              Container(
-                width: 46, height: 46,
-                decoration: BoxDecoration(
-                  color: scheme.surface.withValues(alpha: .65),
-                  borderRadius: BorderRadius.circular(14)),
-                child: Icon(Icons.auto_stories_rounded, size: 27, color: scheme.primary),
-              ),
-              const SizedBox(width: 12),
-              Expanded(child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('گنجینه گویش بشرویگی',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w900, color: scheme.onSurface)),
-                  Text('${Jalali.digits(_entries.length)} واژه و عبارت · هنر مردمی',
-                    style: Theme.of(context).textTheme.bodySmall),
-                ],
-              )),
-              Icon(Icons.diamond_outlined, color: scheme.primary.withValues(alpha: .5)),
+        appBar: AppBar(
+            title: const FittedBox(child: Text('گنجینه گویش بشرویه')),
+            actions: [
+              IconButton(
+                  tooltip: 'پیشنهادهای من',
+                  onPressed: () => contribute(context, 'mine'),
+                  icon: const Icon(Icons.history)),
+              IconButton(
+                  tooltip: 'بروزرسانی',
+                  onPressed: Dialects.busy
+                      ? null
+                      : () => Dialects.refresh(force: true),
+                  icon: const Icon(Icons.sync))
             ]),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-          child: TextField(
-            onChanged: _search,
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              labelText: 'جست‌وجوی واژه یا معنی',
-              hintText: 'مثلاً نام یک واژه بشرویگی',
-              prefixIcon: const Icon(Icons.search_rounded),
-              filled: true,
-              fillColor: scheme.surfaceContainerLow,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide(color: scheme.outlineVariant)),
-            ),
-          ),
-        ),
-        if (results.isEmpty)
-          Padding(padding: const EdgeInsets.all(20),
-            child: Text(_entries.isEmpty
-              ? 'در حال دریافت واژه‌ها…' : 'واژه‌ای پیدا نشد.',
-              textAlign: TextAlign.center)),
-        Expanded(
-          child: ListView.builder(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.fromLTRB(12, 2, 12, 28),
-            itemCount: results.length,
-            itemBuilder: (context, row) {
-              final index = results[row];
-              final entry = _entries[index];
-              final hasAudio = _officialAudio(entry[2]);
-              final playing = _playing && _playingIndex == index;
-              final card = RepaintBoundary(child: Container(
-                margin: const EdgeInsets.only(bottom: 9),
-                decoration: BoxDecoration(
-                  color: playing
-                    ? scheme.primaryContainer.withValues(alpha: .6)
-                    : scheme.surface,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: playing ? scheme.primary.withValues(alpha: .55)
-                      : scheme.outlineVariant.withValues(alpha: .7)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsetsDirectional.fromSTEB(12, 12, 9, 12),
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-                    Container(
-                      width: 38, height: 38,
-                      decoration: BoxDecoration(
-                        color: scheme.secondaryContainer.withValues(alpha: .6),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      alignment: Alignment.center,
-                      child: Icon(Icons.menu_book_rounded, color: scheme.primary,
-                        size: 21),
-                    ),
-                    const SizedBox(width: 11),
-                    Expanded(child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(entry[0], textAlign: TextAlign.start,
-                          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w900, color: scheme.primary)),
-                        const SizedBox(height: 3),
-                        Text(entry[1], textAlign: TextAlign.start,
-                          style: Theme.of(context).textTheme.bodyMedium),
-                      ],
-                    )),
-                    if (hasAudio)
-                      IconButton(
-                        tooltip: playing ? 'توقف تلفظ' : 'پخش تلفظ واژه',
-                        onPressed: () => _listen(index),
-                        icon: Icon(playing
-                          ? Icons.stop_circle_rounded
-                          : Icons.play_circle_outline_rounded,
-                          color: scheme.primary),
-                      ),
-                    IconButton(
-                      tooltip: 'اشتراک‌گذاری واژه',
-                      icon: Icon(Icons.ios_share_rounded,
-                        color: scheme.onSurfaceVariant, size: 21),
-                      onPressed: () => SmsBridge.shareText(
-                        [entry[0], entry[1], if (hasAudio) entry[2], _source].join('\\n'),
-                        subject: 'واژه‌نامه بشرویه'),
-                    ),
-                  ]),
-                ),
-              ));
-              if (reduceMotion) return card;
-              return TweenAnimationBuilder<double>(
-                key: ValueKey('word-$index'),
-                tween: Tween(begin: .975, end: 1),
-                duration: const Duration(milliseconds: 170),
-                curve: Curves.easeOutCubic,
-                builder: (context, value, child) =>
-                  Transform.scale(scale: value, child: child),
-                child: card,
-              );
-            },
-          ),
-        ),
-      ])),
-    );
+        body: SafeArea(
+            child: Center(
+                child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: db == null
+                        ? const Center(child: CircularProgressIndicator())
+                        : ListView.builder(
+                            keyboardDismissBehavior:
+                                ScrollViewKeyboardDismissBehavior.onDrag,
+                            padding: const EdgeInsets.all(14),
+                            itemCount: results.length + 1,
+                            itemBuilder: (context, i) {
+                              if (i > 0) return card(db.rows[results[i - 1]]);
+                              return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    DecoratedBox(
+                                        decoration: BoxDecoration(
+                                            gradient: const LinearGradient(
+                                                colors: [
+                                                  Color(0xff075b59),
+                                                  Color(0xff087974)
+                                                ]),
+                                            borderRadius:
+                                                BorderRadius.circular(24)),
+                                        child: Padding(
+                                            padding: const EdgeInsets.all(18),
+                                            child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                      '${Jalali.digits(db.rows.length)} واژه  •  ${Jalali.digits(db.rows.where((r) => r[2] != '').length)} تلفظ',
+                                                      style: const TextStyle(
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          color: Colors.white,
+                                                          fontSize: 18)),
+                                                  Text(
+                                                      last == null ||
+                                                              last.year < 2000
+                                                          ? 'نسخه آفلاین'
+                                                          : 'آخرین بررسی  ${Jalali.dayHeader(last)}  ${Jalali.time(last)}',
+                                                      style: const TextStyle(
+                                                          color: Colors.white)),
+                                                  const SizedBox(height: 8),
+                                                  Wrap(spacing: 8, children: [
+                                                    FilledButton.tonalIcon(
+                                                        onPressed: () =>
+                                                            contribute(context,
+                                                                'word'),
+                                                        icon: const Icon(
+                                                            Icons.add),
+                                                        label: const Text(
+                                                            'افزودن واژه')),
+                                                    TextButton.icon(
+                                                        onPressed: () =>
+                                                            contribute(context,
+                                                                'audio'),
+                                                        style:
+                                                            TextButton.styleFrom(
+                                                                foregroundColor:
+                                                                    Colors
+                                                                        .white),
+                                                        icon: const Icon(
+                                                            Icons.mic_none),
+                                                        label: const Text(
+                                                            'ثبت تلفظ'))
+                                                  ])
+                                                ]))),
+                                    if (Dialects.busy)
+                                      const LinearProgressIndicator(),
+                                    if (Dialects.error != null)
+                                      Text(Dialects.error!,
+                                          style: TextStyle(color: c.error)),
+                                    const SizedBox(height: 14),
+                                    TextField(
+                                        onChanged: (value) {
+                                          delay?.cancel();
+                                          delay = Timer(
+                                              const Duration(milliseconds: 160),
+                                              () {
+                                            query = dialectKey(value);
+                                            update();
+                                          });
+                                        },
+                                        decoration: const InputDecoration(
+                                            prefixIcon: Icon(Icons.search),
+                                            hintText: 'واژه، معنی یا تلفظ')),
+                                    SingleChildScrollView(
+                                        scrollDirection: Axis.horizontal,
+                                        child: Row(children: [
+                                          PopupMenuButton<String>(
+                                              tooltip: 'حروف الفبا',
+                                              onSelected: (v) {
+                                                letter = v;
+                                                update();
+                                              },
+                                              itemBuilder: (_) => [
+                                                    for (final ch in [
+                                                      '',
+                                                      ...'ابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهی'
+                                                          .split('')
+                                                    ])
+                                                      PopupMenuItem(
+                                                          value: ch,
+                                                          child: Text(ch.isEmpty
+                                                              ? 'همه حروف'
+                                                              : ch))
+                                                  ],
+                                              child: Chip(
+                                                  label: Text(letter.isEmpty
+                                                      ? 'الفبا'
+                                                      : letter),
+                                                  avatar: const Icon(
+                                                      Icons.expand_more))),
+                                          for (final f in [
+                                            'همه',
+                                            'تازه‌ها',
+                                            'صوتی',
+                                            'نشان‌شده'
+                                          ])
+                                            Padding(
+                                                padding:
+                                                    const EdgeInsetsDirectional
+                                                        .only(start: 6),
+                                                child: ChoiceChip(
+                                                    label: Text(f),
+                                                    selected: filter == f,
+                                                    onSelected: (_) {
+                                                      filter = f;
+                                                      update();
+                                                    }))
+                                        ])),
+                                    Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                            vertical: 10),
+                                        child: Text(
+                                            results.isEmpty
+                                                ? 'واژه‌ای پیدا نشد'
+                                                : '${Jalali.digits(results.length)} نتیجه',
+                                            style:
+                                                TextStyle(color: c.primary))),
+                                  ]);
+                            })))));
   }
-
 }

@@ -115,6 +115,21 @@ add_action('rest_api_init', function () {
     register_rest_route('payamyar-137/v1', '/sms', [
         'methods' => 'GET, POST', 'permission_callback' => '__return_true', 'callback' => 'py137_sms_in',
     ]);
+    register_rest_route('payamyar-137/v1', '/sms-receipt', [
+        'methods'=>'POST', 'permission_callback'=>'__return_true',
+        'callback'=>function($req) {
+            $key=(string)$req->get_header('x_payamyar_report');
+            if (py137_limited('receipt'.($_SERVER['REMOTE_ADDR']??''),300,HOUR_IN_SECONDS))
+                return new WP_Error('limited','کمی بعد تلاش کنید.', ['status'=>429]);
+            $ids=preg_match('/^[a-f0-9]{32}$/D',$key) ? get_posts([
+                'post_type'=>PY137_TYPE,'post_status'=>'private','fields'=>'ids','numberposts'=>1,
+                'orderby'=>'ID','order'=>'ASC','meta_key'=>'_py137_sms_proof','meta_value'=>hash('sha256',$key)
+            ]) : [];
+            $r=new WP_REST_Response($ids ? ['code'=>'137-'.$ids[0]] : [],$ids?200:404);
+            $r->header('Cache-Control','private, no-store');
+            return $r;
+        }
+    ]);
     // Codes are easy to guess, so the status needs the report's own 128-bit key.
     register_rest_route('payamyar-137/v1', '/reports/(?P<id>\d+)', [
         'methods' => 'GET', 'permission_callback' => '__return_true', 'callback' => 'py137_status',
@@ -258,20 +273,28 @@ function py137_own_report(WP_REST_Request $request) {
     }
     $id = absint($request['id']);
     $key = (string) $request->get_header('x_payamyar_report');
+    if(get_post_status($id)!=='private')return new WP_Error('missing','گزارش پیدا نشد.',['status'=>404]);
     $stored = get_post_type($id) === PY137_TYPE ? (string) get_post_meta($id, '_py137_request', true) : '';
+    if (get_post_type($id) === PY137_TYPE && get_post_status($id)==='private') {
+        $proof=(string)get_post_meta($id,'_py137_sms_proof',true);
+        if ($proof!=='') $stored=$proof;
+    }
+    $rec=get_post_meta($id,'_py4recover',true);
+    if(is_array($rec)&&($rec[1]??0)>time()&&hash_equals($rec[0],hash('sha256',$key)))$stored=$rec[0];
     // One answer for "no such report" and "wrong key": nothing can be learned by guessing.
     if (!preg_match('/^[a-f0-9]{32}$/', $key) || $stored === '' || !hash_equals($stored, hash('sha256', $key))) {
         return new WP_Error('py137_missing', 'گزارش پیدا نشد.', ['status' => 404]);
     }
     // A repeated report follows the first one, so its sender also hears when it is fixed.
     $original = (int) get_post_meta($id, '_py137_dup_of', true);
-    return $original && get_post_type($original) === PY137_TYPE ? $original : $id;
+    return $original && get_post_status($original)==='private' && get_post_type($original) === PY137_TYPE ? $original : $id;
 }
 
 /** The official's photo after the repair, only for the citizen who filed the report. */
 function py137_after_photo(WP_REST_Request $request) {
     $source = py137_own_report($request);
     if (is_wp_error($source)) { return $source; }
+    if (get_post_meta($source,'_py137_status',true)!=='done') return new WP_Error('py137_missing','عکس نهایی در دسترس نیست.',['status'=>404]);
     $path = py137_photo_path($source, '_py137_after');
     if ($path === '') { return new WP_Error('py137_missing', 'عکسی ثبت نشده است.', ['status' => 404]); }
     py137_print_jpeg($path);
@@ -283,7 +306,7 @@ function py137_status(WP_REST_Request $request) {
     $status = (string) get_post_meta($source, '_py137_status', true);
     $response = new WP_REST_Response(['status' => isset(PY137_STATUSES[$status]) ? $status : 'new',
         'note' => (string) get_post_meta($source, '_py137_note', true),
-        'after' => py137_photo_path($source, '_py137_after') !== ''], 200);
+        'after' => $status === 'done' && py137_photo_path($source, '_py137_after') !== ''], 200);
     $response->header('Cache-Control', 'no-store, private');
     return $response;
 }
@@ -312,7 +335,7 @@ function py137_create(WP_REST_Request $request) {
         'fields' => 'ids', 'meta_key' => '_py137_request', 'meta_value' => hash('sha256', $request_id)]);
     if ($existing) {
         return new WP_REST_Response(['code' => '137-' . $existing[0],
-            'duplicate' => (bool) get_post_meta($existing[0], '_py137_dup_of', true)], 200);
+            'photo_saved' => (bool)py137_photo_path($existing[0]), 'duplicate' => (bool) get_post_meta($existing[0], '_py137_dup_of', true)], 200);
     }
 
     $ip = isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : '';
@@ -332,12 +355,13 @@ function py137_create(WP_REST_Request $request) {
     }
     $duplicate_of = py137_find_duplicate($category, $place, $location);
     $photo = py137_store_photo($request->get_param('photo'));
+    if ($request->get_param('photo') !== null && $photo === '') return new WP_Error('bad_photo','عکس ذخیره نشد. تصویر دیگری انتخاب کنید.', ['status'=>422]);
     $id = py137_insert(compact('category', 'place', 'details', 'name', 'phone', 'location', 'photo', 'duplicate_of')
         + ['request' => hash('sha256', $request_id)]);
     if (is_wp_error($id)) {
         return new WP_Error('py137_store', 'ذخیره گزارش انجام نشد.', ['status' => 500]);
     }
-    return new WP_REST_Response(['code' => '137-' . $id, 'duplicate' => $duplicate_of > 0], 201);
+    return new WP_REST_Response(['code' => '137-' . $id, 'photo_saved' => $photo !== '', 'duplicate' => $duplicate_of > 0], 201);
 }
 
 /** Stores one checked report and queues it for the messengers. Returns its ID or WP_Error. */
@@ -361,6 +385,7 @@ function py137_insert($r) {
         'meta_input' => $meta,
     ]), true);
     if (is_wp_error($id)) { return $id; }
+    do_action('py4filed',$id);
     py137_queue($id);
     return $id;
 }
@@ -452,6 +477,11 @@ function py137_sms_in(WP_REST_Request $request) {
     }
     $body = $request->get_param('body');
     $from = py137_phone($request->get_param('from'));
+    $proof='';
+    if (is_string($body) && preg_match('/^گزارش\s+۱۳۷\s+PY([a-f0-9]{64})\s+/u',trim($body),$match)) {
+        $proof=$match[1];
+        $body="گزارش ۱۳۷\n".substr(trim($body),strlen($match[0]));
+    }
     $report = is_string($body) ? py137_parse_sms($body) : null;
     // The same line also gets replies to the office's other messages: those are not ours.
     if ($report === null || strlen($from) < 3) { py137_sms_ok(); }
@@ -466,6 +496,7 @@ function py137_sms_in(WP_REST_Request $request) {
     $id = py137_insert($report + ['phone' => $from, 'photo' => '', 'request' => $hash, 'sms' => true,
         'duplicate_of' => $known ? py137_find_duplicate($report['category'], $place, $report['location']) : 0]);
     if (is_wp_error($id)) { return new WP_Error('py137_store', 'ذخیره گزارش انجام نشد.', ['status' => 500]); }
+    if ($proof!=='') add_post_meta($id,'_py137_sms_proof',$proof,true);
     py137_sms_ok();
 }
 
@@ -671,7 +702,7 @@ add_action('py137_forward', function ($id, $try) {
         // Text and photo are tracked apart: a lost photo is retried without repeating the text.
         if (in_array($key, $done, true)) {
             // Already has the text.
-        } elseif (py137_send($service, $chat, "گزارش ۱۳۷ شهرداری بشرویه\nکد: 137-$id\n" . $post->post_content, $settings,
+        } elseif (py137_send($service, $chat, "گزارش ۱۳۷ شهرداری بشرویه\nکد: 137-$id\n" . preg_replace('/^(نام|تماس):[^\n]*\n/m','',$post->post_content), $settings,
             py137_buttons($service, $id, $settings))) {
             $done[] = $key;
             update_post_meta($id, '_py137_done', $done);

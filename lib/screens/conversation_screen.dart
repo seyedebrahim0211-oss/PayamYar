@@ -1,6 +1,7 @@
+import 'report_picture.dart';
 import '../finance_logic.dart';
 import '../security/vault.dart';
-import 'dart:convert' show jsonDecode;
+import '../dialect_store.dart';
 import 'dart:async' show Timer, unawaited;
 import 'chat_image_frame.dart';
 import 'failed_message_actions.dart';
@@ -690,7 +691,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 onPressed: () => store.togglePin(widget.address)),
               PopupMenuButton<String>(
                 onSelected: (v) {
-                  if (v == 'style') { _stylePicker(); }
+                  if(v=='report'){reportPage(context,store);}
+                  else if (v == 'style') { _stylePicker(); }
                   else if (v == 'mute') { _mute(); }
                   else if (v == 'insights') { _showInsights(); }
                   else { _menu(v); }
@@ -702,6 +704,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                   const PopupMenuItem(value: 'copy', child: Text('کپی شماره')),
                   PopupMenuItem(value: 'archive', child: Text(store.isArchived(widget.address) ? 'خارج کردن از بایگانی' : 'بایگانی')),
                   if (SmsBridge.supported) const PopupMenuItem(value: 'block', child: Text('مسدود کردن')),
+                  const PopupMenuItem(value:'report',child:Text('گزارش مشکل این صفحه')),
                   const PopupMenuItem(value: 'delete', child: Text('حذف گفتگو')),
                 ]),
             ],
@@ -1353,40 +1356,10 @@ class ChatDialectHints extends StatefulWidget {
   final VoidCallback? onEdit;
   final TextEditingController controller;
 
-  static final _marks = RegExp(r'[\u064B-\u065F\u0670\u0640\u200C\u200D]');
   static final _word = RegExp(r'[\u0621-\u063A\u0641-\u065F\u0670پچژکگیۀؤئ\u200C\u200D\u0640]+');
-  static String _key(String s) => s.replaceAll(_marks, '')
-      .replaceAll('ك', 'ک').replaceAll('ي', 'ی').replaceAll('ى', 'ی')
-      .trim().replaceAll(RegExp(r'\s+'), ' ');
-
-  static Future<Map<String, List<String>>> _load() async {
-    final rows = jsonDecode(await rootBundle.loadString('assets/dialect.json')) as List;
-    final index = <String, List<String>>{};
-    for (final row in rows) {
-      if (row is! List || row.length < 2 || row[0] is! String || row[1] is! String) continue;
-      final local = (row[0] as String).trim();
-      if (local.isEmpty || local.length > 40) continue;
-      for (final meaning in (row[1] as String).split(RegExp(r'[،,؛;–—/\-]'))) {
-        final k = _key(meaning);
-        if (k.length < 2 || k.length > 40 || k == _key(local) ||
-            k.split(' ').length > 3 || _word.allMatches(k).map((m) => m[0]).join(' ') != k) {
-          continue;
-        }
-        final options = index.putIfAbsent(k, () => <String>[]);
-        if (!options.contains(local)) options.add(local);
-      }
-    }
-    _ready = index;
-    return index;
-  }
-
-  static Map<String, List<String>>? _ready;
-  static final _dictionary = _load();
-
-  static Future<List<String>> suggestionsFor(String text) async {
-    final index = await _dictionary;
-    return List<String>.unmodifiable(index[_key(text)] ?? const <String>[]);
-  }
+  static String _key(String s)=>dialectKey(s);
+  static Future<List<String>> suggestionsFor(String text) async =>
+    List<String>.unmodifiable((await Dialects.load()).lookup(_key(text))??const <String>[]);
 
   @override
   State<ChatDialectHints> createState()=>_Hints();

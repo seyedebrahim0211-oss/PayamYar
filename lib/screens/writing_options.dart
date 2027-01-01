@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../dialect_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../security/vault.dart';
-import 'staff_desk.dart';
+import 'dialect_card.dart';
 
 class DialectPrefs{
 
@@ -35,13 +35,13 @@ class DialectPrefs{
 }
 class DailyWord extends StatelessWidget{
  const DailyWord({super.key});
- static Future<List>? _rows;
+
  @override
- Widget build(BuildContext context)=>ListenableBuilder(listenable:DialectPrefs.signal,builder:(context,_){
+ Widget build(BuildContext context)=>ListenableBuilder(listenable:Listenable.merge([DialectPrefs.signal,Dialects.signal]),builder:(context,_){
   if(!DialectPrefs.day)return const SizedBox.shrink();
-  return FutureBuilder<List>(future:_rows??=rootBundle.loadString('assets/dialect.json').then((s)=>jsonDecode(s) as List),
+  return FutureBuilder<Lexicon>(future:Dialects.load(),
    builder:(context,snap){
-    final rows=snap.data;
+    final rows=snap.data?.rows;
     if(rows==null||rows.isEmpty)return const SizedBox.shrink();
     final d=DateTime.now();
     final r=rows[DateTime.utc(d.year,d.month,d.day).millisecondsSinceEpoch~/86400000%rows.length];
@@ -55,10 +55,10 @@ class WritingOptions extends StatefulWidget{
  State<WritingOptions> createState()=>_WritingState();
 }
 class _WritingState extends State<WritingOptions>{
- final word=TextEditingController(),meaning=TextEditingController();
+
  final keywords=TextEditingController(),trusted=TextEditingController();
- bool busy=false,loaded=false;
- String status='';
+ bool loaded=false;
+
  @override
  void initState(){super.initState();load();}
  Future<void> load()async{
@@ -68,29 +68,16 @@ class _WritingState extends State<WritingOptions>{
   setState(()=>loaded=true);
  }
  @override
- void dispose(){for(final c in [word,meaning,keywords,trusted]){c.dispose();}super.dispose();}
+ void dispose(){for(final c in [keywords,trusted]){c.dispose();}super.dispose();}
  @override
  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('نوشتن و رفتار گفتگوها')),
-  body:ListenableBuilder(listenable:DialectPrefs.signal,builder:(context,_)=>ListView(children:[
+  body:ListenableBuilder(listenable:Listenable.merge([DialectPrefs.signal,Dialects.signal]),builder:(context,_)=>ListView(children:[
    SwitchListTile(title:const Text('پیشنهاد گویش بشرویگی'),value:DialectPrefs.enabled,onChanged:(v){DialectPrefs.enabled=v;DialectPrefs.save();}),
    SwitchListTile(title:const Text('واژه روز در ابزارها'),value:DialectPrefs.day,onChanged:(v){DialectPrefs.day=v;DialectPrefs.save();}),
    for(final hide in [false,true])ExpansionTile(title:Text(hide?'واژه‌های مخفی':'علاقه‌مندی‌ها'),children:[
     for(final w in hide?DialectPrefs.hidden:DialectPrefs.stars)ListTile(title:Text(w),trailing:IconButton(icon:const Icon(Icons.remove_circle_outline),onPressed:()=>DialectPrefs.toggle(w,hide))),
    ]),
-   ExpansionTile(title:const Text('پیشنهاد واژه برای بررسی مدیر'),childrenPadding:const EdgeInsets.all(16),children:[
-    TextField(controller:word,maxLength:40,decoration:const InputDecoration(labelText:'واژه بشرویگی')),
-    TextField(controller:meaning,maxLength:40,decoration:const InputDecoration(labelText:'معنی فارسی')),
-    FilledButton(onPressed:busy?null:()async{
-      if(word.text.trim().isEmpty||meaning.text.trim().isEmpty)return;
-      setState(()=>busy=true);
-      try{
-       await staffRequest('word',args:{'word':word.text.trim(),'meaning':meaning.text.trim()});
-       status='برای بررسی ارسال شد.';
-       if(mounted){word.clear();meaning.clear();}
-      }catch(_){status='ارسال انجام نشد. دوباره تلاش کنید.';}
-      finally{if(mounted)setState(()=>busy=false);}
-    },child:const Text('ارسال فقط همین دو واژه')),Text(status)
-   ]),
+   ListTile(title:const Text('افزودن یا اصلاح واژه'),leading:const Icon(Icons.edit_note),onTap:()=>contribute(context,'word')),
    for(final right in [true,false])ListTile(title:Text(right?'کشیدن به راست':'کشیدن به چپ'),trailing:DropdownButton<String>(
     value:right?DialectPrefs.right:DialectPrefs.left,
     items:[for(final s in ['خوانده‌شده','بایگانی','سنجاق','خاموش'])DropdownMenuItem(value:s,child:Text(s))],

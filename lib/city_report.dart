@@ -117,7 +117,8 @@ class CityReceipt {
   final String code;
   /// Someone already reported the same problem at the same spot.
   final bool duplicate;
-  const CityReceipt(this.code, {this.duplicate = false});
+  final bool photoSaved;
+  const CityReceipt(this.code, {this.duplicate = false,this.photoSaved=false});
 }
 
 /// A report filed from this phone. Its secret key stays in the Android Keystore vault.
@@ -185,25 +186,54 @@ class CityReportService {
     return null;
   }
   static bool sending = false;
+  static bool adding=false;
+  static Future<Map?> pending(int slot)async{
+    final raw=await native.invokeMethod<String>('cityRead',{'slot':slot});
+    return raw==null?null:jsonDecode(raw) as Map;
+  }
+  static Future<Map<int,String>> pendingList()async{
+    final result=<int,String>{};
+    for(int i=0;i<5;i++){
+      final item=await pending(i);
+      if(item!=null)result[i]=item['category'] as String;
+    }
+    return result;
+  }
+  static Future<bool> cancel(int slot,String expected)async{
+    if(sending||adding)return false;
+    sending=true;
+    try{
+      if((await pending(slot))?['secret']!=expected)return false;
+      return await native.invokeMethod<bool>('cityClear',{'slot':slot})==true;
+    }finally{sending=false;}
+  }
   static Future<void> queue(CityReport report,String key,Uint8List? image) async {
-    await native.invokeMethod<bool>('citySave',{'value':jsonEncode({...report.toJson(),'secret':key,
-      if(image!=null)'image':base64Encode(image)})});
+    if(adding)throw StateError('در حال ذخیره');
+    adding=true;
+    try{
+      final slots=await pendingList();
+      final slot=List.generate(5,(i)=>i).firstWhere((i)=>!slots.containsKey(i));
+      final ok=await native.invokeMethod<bool>('citySave',{'slot':slot,'value':jsonEncode({...report.toJson(),'secret':key,
+       if(image!=null)'image':base64Encode(image)})});
+      if(ok!=true)throw StateError('ذخیره نشد');
+    }finally{adding=false;}
   }
   static Future<void> retryQueue() async {
     if(sending)return;
     sending=true;
     try {
-      final raw=await native.invokeMethod<String>('cityRead');
-      if(raw==null)return;
-      final data=jsonDecode(raw) as Map;
-      final report=CityReport(category:data['category'],place:data['place'],details:data['details'],
-        phone:data['phone'],name:data['name']??'',location:data['lat']==null?null:CityLocation(data['lat'],data['lng']));
-      final receipt=await submit(report,requestId:data['secret'],photo:data['image']==null?null:base64Decode(data['image']));
-      await remember(receipt.code,report.category,data['secret'],text:report.text);
-      await native.invokeMethod<bool>('cityClear');
-      await native.invokeMethod<bool>('cityNotice');
-    }catch(_){
-      // Keep the encrypted record and retry with the same receipt key.
+      for(int slot=0;slot<5;slot++){
+       try{
+        final data=await pending(slot);
+        if(data==null)continue;
+        final report=CityReport(category:data['category'],place:data['place'],details:data['details'],
+          phone:data['phone'],name:data['name']??'',location:data['lat']==null?null:CityLocation(data['lat'],data['lng']));
+        final receipt=await submit(report,requestId:data['secret'],photo:data['image']==null?null:base64Decode(data['image']));
+        await remember(receipt.code,report.category,data['secret'],text:report.text);
+        await native.invokeMethod<bool>('cityClear',{'slot':slot});
+        await native.invokeMethod<bool>('cityNotice');
+       }catch(_){/* Keep the original encrypted entry and receipt key for the next retry. */}
+      }
     }finally{sending=false;}
   }
   static const _maxReports = 30;
@@ -300,6 +330,7 @@ class CityReportService {
           if (photo != null) 'photo': base64Encode(photo)}),
       ).timeout(Duration(seconds: photo == null ? 20 : 60));
       if (response.statusCode == 404 || response.statusCode == 503) throw const CityServiceMissing();
+      if(response.statusCode==422)throw StateError('عکس ذخیره نشد. تصویر دیگری انتخاب کنید.');
       if (response.statusCode == 429) throw StateError('تعداد گزارش‌ها زیاد است؛ کمی بعد دوباره تلاش کنید.');
       if (response.statusCode != 200 && response.statusCode != 201) {
         throw StateError('سامانه گزارش را نپذیرفت (${response.statusCode}).');
@@ -307,7 +338,7 @@ class CityReportService {
       final data = jsonDecode(utf8.decode(response.bodyBytes));
       final code = data is Map ? data['code']?.toString() ?? '' : '';
       if (!isCode(code)) throw StateError('پاسخ سامانه معتبر نبود.');
-      return CityReceipt(code, duplicate: (data as Map)['duplicate'] == true);
+      return CityReceipt(code, duplicate: (data as Map)['duplicate'] == true,photoSaved:data['photo_saved']==true);
     } finally {
       if (client == null) c.close();
     }
@@ -355,9 +386,10 @@ class CityReportService {
     if (list.isEmpty) return list;
     final c = client ?? http.Client();
     try {
-      final fresh = await Future.wait([
-        for (final r in list) _status(r, c),
-      ]);
+      final fresh=<SavedCityReport>[];
+      for(int i=0;i<list.length;i+=4){
+        fresh.addAll(await Future.wait(list.skip(i).take(4).map((r)=>_status(r,c))));
+      }
       // A report may have been filed while the statuses were loading.
       final updated = {for (final r in fresh) r.code: r};
       final merged = [for (final r in await saved()) updated[r.code] ?? r];

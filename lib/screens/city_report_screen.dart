@@ -156,7 +156,26 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
   String category = '';
   /// Whether the municipality's server accepted internet reports when last asked.
   bool onlineOpen = false;
-  bool online = false;
+  bool online = false, pickedMode=false;
+  Future<void> offlineList()async{
+   try{
+    final slots=await CityReportService.pendingList();
+    if(!mounted)return;
+    await showDialog<void>(context:context,builder:(ctx)=>SimpleDialog(title:const Text('صف رمزدار گزارش‌ها'),children:[
+     if(slots.isEmpty)const ListTile(title:Text('گزارش در انتظار ارسال ندارید.')),
+     for(final e in slots.entries)ListTile(title:Text(e.value),trailing:IconButton(tooltip:'بررسی و لغو',icon:const Icon(Icons.delete_outline),onPressed:()async{
+      final item=await CityReportService.pending(e.key);
+      if(!ctx.mounted||item==null)return;
+      final ok=await showDialog<bool>(context:ctx,builder:(d)=>AlertDialog(title:const Text('گزارش از صف حذف شود؟'),content:SingleChildScrollView(child:Text(item['details'])),actions:[
+       TextButton(onPressed:()=>Navigator.pop(d),child:const Text('بازگشت')),
+       FilledButton(onPressed:()=>Navigator.pop(d,true),child:const Text('حذف از صف'))]));
+      if(ok==true&&ctx.mounted){Navigator.pop(ctx);final done=await CityReportService.cancel(e.key,item['secret']);if(mounted)_notice(done?'از صف حذف شد.':'ارسال آغاز شده یا صف تغییر کرده است.');}
+     })),
+     if(slots.isNotEmpty)SimpleDialogOption(onPressed:()async{Navigator.pop(ctx);await CityReportService.retryQueue();if(mounted)await _loadMine();},child:const Text('تلاش دوباره برای ارسال')),
+     SimpleDialogOption(onPressed:()=>Navigator.pop(ctx),child:const Text('بستن'))
+    ]));
+   }catch(_){if(mounted)_notice('خواندن صف گزارش‌ها ممکن نشد.');}
+  }
   bool anonymous = false;
   Future<void> services() async {
     await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>CitizenDesk(support:(kind){
@@ -194,7 +213,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     if(current.problem!=null){_notice(current.problem!);return;}
     final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('ذخیره رمزدار و ارسال خودکار'),
-      content:const Text('یک گزارش با عکس و اطلاعات واردشده در گوشی ذخیره می‌شود. در اولین فرصت هنگام اجرای برنامه به شهرداری ارسال می‌شود.'),
+      content:const Text('این گزارش با عکس و اطلاعات واردشده در گوشی ذخیره می‌شود. در اولین فرصت هنگام اجرای برنامه به شهرداری ارسال می‌شود.'),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('لغو')),
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('ذخیره و ارسال خودکار'))]));
     if(yes!=true||!mounted)return;
@@ -206,7 +225,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
       _notice('گزارش در صف ارسال قرار گرفت.');
       await CityReportService.retryQueue();
       if(mounted)await _loadMine();
-    }catch(_){_notice('صف پر است یا ذخیره ممکن نیست. متن گزارش محفوظ است.');}
+    }catch(_){_notice('صف پنج‌تایی پر است یا ذخیره ممکن نیست. متن گزارش محفوظ است.');}
   }
   bool busy = false;
   bool locating = false;
@@ -259,6 +278,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     setState(() {
       number = savedNumber;
       onlineOpen = open;
+      if(!pickedMode&&!busy&&open)online=true;
     });
   }
 
@@ -467,6 +487,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
         title: const Text('گزارش ثبت شد'),
         content: SelectableText('کد پیگیری: \u2066${receipt.code}\u2069\n'
           '${receipt.duplicate ? 'این مورد قبلاً هم گزارش شده بود؛ گزارش شما به همان مورد اضافه شد.\n' : ''}'
+          '${image==null?'':receipt.photoSaved?'تصویر ذخیره شد.\n':'ذخیره تصویر تأیید نشد.\n'}'
           'وضعیت رسیدگی را در «گزارش‌های من» ببینید.'),
         actions: [FilledButton(onPressed: () => Navigator.pop(dialog), child: const Text('باشه'))],
       ));
@@ -572,7 +593,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
           ],
           selected: {online},
           onSelectionChanged: busy ? null : (v) {
-            setState(() => online = v.first);
+            setState(() {pickedMode=true;online = v.first;});
             // The admin may have opened the service since the page was loaded.
             if (online && !onlineOpen && widget.store.android) unawaited(_loadConfig());
           }),
@@ -804,6 +825,7 @@ class _CityReportScreenState extends State<CityReportScreen> with SingleTickerPr
     return Scaffold(
       appBar: AppBar(
         actions: [
+          if(widget.store.android)IconButton(tooltip:'صف آفلاین',onPressed:offlineList,icon:const Icon(Icons.cloud_upload_outlined)),
           const StaffShortcut(),
         ],
         toolbarHeight: 72,

@@ -8,15 +8,28 @@ void main() {
     // The full bundled dictionary decodes in a background isolate.
     final dictionary = await tester.runAsync(() => ChatDialectHints.suggestionsFor('آب'));
     expect(dictionary, contains('اُو'));
+    for(final term in ['تعجب','تعجب کردن','تعجب کردم','تأسف','تاسف','تعجبب']){
+      expect(await ChatDialectHints.suggestionsFor(term),contains('اِ اِ اِ'),reason:term);
+    }
     final input = TextEditingController();
     addTearDown(input.dispose);
     void type(String text, int cursor) {
       input.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: cursor));
     }
-    type('آب و آب', 7);
+    type('تعجب کردم', 9);
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: Directionality(
       textDirection: TextDirection.rtl, child: ChatDialectHints(controller: input),
     ))));
+    await tester.pumpAndSettle();
+    expect(find.text('اِ اِ اِ'),findsOneWidget);
+    expect(find.text('پیش‌نمایش'),findsNothing);
+    await tester.tap(find.text('اِ اِ اِ'));
+    await tester.pumpAndSettle();
+    expect(find.text('آوای تأسف یا تعجب از کار کسی'),findsOneWidget);
+    await tester.tap(find.text('انصراف'));
+    await tester.pumpAndSettle();
+    expect(input.text,'تعجب کردم');
+    type('آب و آب',7);
     await tester.pumpAndSettle();
     expect(input.text, 'آب و آب');
     await tester.tap(find.text('اُو'));
