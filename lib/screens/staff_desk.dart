@@ -44,18 +44,20 @@ Future<Map> staffRequest(String op,
       .then(http.Response.fromStream)
       .timeout(Duration(seconds: op == 'upload' ? 60 : 20));
   final result = jsonDecode(utf8.decode(response.bodyBytes)) as Map;
-  if (response.statusCode != 200)
+  if (response.statusCode != 200) {
     throw _Denied(
         result['message'] ?? 'سرویس در دسترس نیست', response.statusCode);
+  }
   return result;
 }
 
 Future<void> openStaff(BuildContext context) async {
   await AppLock.instance.protectPage(true);
   try {
-    if (context.mounted)
+    if (context.mounted) {
       await Navigator.of(context)
           .push(MaterialPageRoute<void>(builder: (_) => const _StaffDesk()));
+    }
   } finally {
     await AppLock.instance.protectPage(false);
   }
@@ -231,8 +233,9 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
     final next = await staffRequest(poll ? 'poll' : 'desk', token: current);
     if (!mounted || token != current) return;
     if (data != null &&
-        (next['reports'] as List).length > (data!['reports'] as List).length)
+        (next['reports'] as List).length > (data!['reports'] as List).length) {
       notice = 'ارجاع تازه دریافت شد.';
+    }
     data = next;
     _verified.value = true;
     _count.value = (next['reports'] as List)
@@ -463,7 +466,9 @@ class _StaffState extends State<_StaffDesk> with WidgetsBindingObserver {
       (units[r['unit'] ?? 'بدون ارجاع'] ??= []).add(r);
       if (late(r)) people.update(r['owner'], (v) => v + 1, ifAbsent: () => 1);
       if (double.tryParse(r['lat'].toString()) != null &&
-          double.tryParse(r['lng'].toString()) != null) points.add(r);
+          double.tryParse(r['lng'].toString()) != null) {
+        points.add(r);
+      }
     }
     final ranking = people.keys.toList()
       ..sort((a, b) => people[b]!.compareTo(people[a]!));

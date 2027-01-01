@@ -89,7 +89,9 @@ class Lexicon {
       if (k.length < 2 ||
           k.length > 48 ||
           k == dialectKey(local) ||
-          _stop.contains(k)) return;
+          _stop.contains(k)) {
+        return;
+      }
       final list = dest.putIfAbsent(k, () => []);
       if (!list.contains(local)) {
         if (dest == related && definitions[local]!.startsWith('آوای ')) {
@@ -113,8 +115,9 @@ class Lexicon {
       for (final meaning in row[1].split(RegExp(r'[،,؛;–—/\-]'))) {
         final k = dialectKey(meaning);
         final words = k.split(' ');
-        if (words.length <= 3 && words.every(_token.hasMatch))
+        if (words.length <= 3 && words.every(_token.hasMatch)) {
           add(exact, k, local);
+        }
         for (final w in k.split(RegExp(r'[^آ-غف-یپچژگک]+'))) {
           if (w.length >= 4 || w == 'تاسف') add(related, w, local);
         }
@@ -146,19 +149,23 @@ class Lexicon {
     if (root.length < 5 ||
         root.length > 16 ||
         root.contains(' ') ||
-        _stop.contains(root)) return null;
+        _stop.contains(root)) {
+      return null;
+    }
     final candidates = <String>{...?similar[root]};
     for (var i = 0; i < root.length; i++) {
       final s = root.replaceRange(i, i + 1, '');
       if (exact.containsKey(s) || related.containsKey(s)) candidates.add(s);
       for (final t in similar[s] ?? const <String>{}) {
-        if (t.length == root.length && t.replaceRange(i, i + 1, '') == s)
+        if (t.length == root.length && t.replaceRange(i, i + 1, '') == s) {
           candidates.add(t);
+        }
       }
     }
     final dedup = root.replaceAllMapped(RegExp(r'(.)\1+'), (m) => m[1]!);
-    if (dedup != root && (exact[dedup] ?? related[dedup]) != null)
+    if (dedup != root && (exact[dedup] ?? related[dedup]) != null) {
       return exact[dedup] ?? related[dedup];
+    }
     if (candidates.length != 1) return null;
     return exact[candidates.first] ?? related[candidates.first];
   }
@@ -169,8 +176,9 @@ Lexicon parseLexicon(String raw) {
   final list = (data is List ? data : data['rows']) as List;
   if (list.isEmpty ||
       list.length > 40000 ||
-      data is Map && data['count'] != list.length)
+      data is Map && data['count'] != list.length) {
     throw const FormatException();
+  }
   final rows = <List<String>>[];
   for (final item in list) {
     final r = List<String>.from(item as List);
@@ -182,7 +190,9 @@ Lexicon parseLexicon(String raw) {
     if (u == null ||
         u.scheme != 'https' ||
         u.host != 'honarmardomi.ir' ||
-        u.userInfo.isNotEmpty) r[2] = '';
+        u.userInfo.isNotEmpty) {
+      r[2] = '';
+    }
     rows.add(r);
   }
   return Lexicon(rows, data is Map ? data['revision'] as String : '');
@@ -226,21 +236,25 @@ class Dialects {
   }
 
   static Future<void> refresh({bool force = false}) async {
-    if (busy || kIsWeb || Platform.environment.containsKey('FLUTTER_TEST'))
+    if (busy || kIsWeb || Platform.environment.containsKey('FLUTTER_TEST')) {
       return;
+    }
     busy = true;
     try {
       final old = await load();
       if (!force &&
           checked != null &&
-          DateTime.now().difference(checked!).inMinutes.abs() < 30) return;
+          DateTime.now().difference(checked!).inMinutes.abs() < 30) {
+        return;
+      }
       error = null;
       signal.value++;
       final url = Uri.https('honarmardomi.ir',
           '/wp-json/honar/v1/payamyar-dialect', {'revision': old.revision});
       final res = await http.get(url).timeout(const Duration(seconds: 25));
-      if (res.statusCode != 200 || res.bodyBytes.length > 16000000)
+      if (res.statusCode != 200 || res.bodyBytes.length > 16000000) {
         throw const FormatException();
+      }
       final raw = utf8.decode(res.bodyBytes);
       final prefs = await SharedPreferences.getInstance();
       if (res.bodyBytes.length > 300) {

@@ -44,8 +44,9 @@ class _Hints extends State<ChatDialectHints> {
       _Hit? best;
       for (int j = i; j < tokens.length && j < i + 3; j++) {
         if (j > i &&
-            !gap.hasMatch(s.substring(tokens[j - 1].end, tokens[j].start)))
+            !gap.hasMatch(s.substring(tokens[j - 1].end, tokens[j].start))) {
           break;
+        }
         final b = tokens[j].end;
         if (b < s.length && invalid.hasMatch(s[b])) continue;
         final key = ChatDialectHints._key(s.substring(a, b));
@@ -118,7 +119,9 @@ class _Hints extends State<ChatDialectHints> {
                 if (!DialectPrefs.enabled ||
                     v.text.isEmpty ||
                     snap.data == null ||
-                    dismissed == v.text) return const SizedBox.shrink();
+                    dismissed == v.text) {
+                  return const SizedBox.shrink();
+                }
                 if (lastText != v.text ||
                     source != snap.data ||
                     hidden != DialectPrefs.signal.value) {
@@ -136,7 +139,9 @@ class _Hints extends State<ChatDialectHints> {
                 final unique = <String, _Hit>{for (final h in hits) h.key: h};
                 for (final h in hits) {
                   if (v.selection.extentOffset >= h.start &&
-                      v.selection.extentOffset <= h.end) unique[h.key] = h;
+                      v.selection.extentOffset <= h.end) {
+                    unique[h.key] = h;
+                  }
                 }
                 final theme = Theme.of(context);
                 return Card(
@@ -198,8 +203,9 @@ class _Hints extends State<ChatDialectHints> {
                                                       child: const Text(
                                                           'جایگزینی همه'))
                                                 ]));
-                                    if (ok == true && mounted)
+                                    if (ok == true && mounted) {
                                       apply(v, precise);
+                                    }
                                   }),
                             IconButton(
                                 tooltip: 'بستن',
@@ -279,7 +285,9 @@ class _Hints extends State<ChatDialectHints> {
                                                                             'جایگزین «${h.key}» شود'))
                                                                   ]));
                                                       if (!mounted ||
-                                                          yes != true) return;
+                                                          yes != true) {
+                                                        return;
+                                                      }
                                                     }
                                                     choices[h.key] = w;
                                                     apply(v, [h]);

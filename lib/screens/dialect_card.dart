@@ -52,9 +52,10 @@ Future<void> contribute(BuildContext context, String mode,
     }, fragment: 'gy-contribution');
     if (await launchUrl(uri, mode: LaunchMode.inAppBrowserView)) return;
   } catch (_) {}
-  if (context.mounted)
+  if (context.mounted) {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('باز کردن فرم سایت ممکن نشد. اینترنت را بررسی کنید.')));
+  }
 }
 
 class DialectCard extends StatefulWidget {
@@ -113,9 +114,13 @@ class _Dialect extends State<DialectCard> with WidgetsBindingObserver {
       final r = db.rows[i];
       if (query.isNotEmpty && !db.search[i].contains(query)) continue;
       if (letter.isNotEmpty &&
-          !dialectKey(r[0]).replaceFirst('آ', 'ا').startsWith(letter)) continue;
+          !dialectKey(r[0]).replaceFirst('آ', 'ا').startsWith(letter)) {
+        continue;
+      }
       if (filter == 'صوتی' && r[2].isEmpty ||
-          filter == 'نشان‌شده' && !favorites.contains(key(r))) continue;
+          filter == 'نشان‌شده' && !favorites.contains(key(r))) {
+        continue;
+      }
       ids.add(i);
     }
     if (filter == 'تازه‌ها') {
@@ -140,8 +145,9 @@ class _Dialect extends State<DialectCard> with WidgetsBindingObserver {
       await player.stop();
       if (!mounted || generation != cycle) return;
       setState(() => playing = playing == url ? '' : url);
-      if (playing != '')
+      if (playing != '') {
         await player.play(UrlSource(url)).timeout(const Duration(seconds: 15));
+      }
     } catch (_) {
       if (!mounted || generation != cycle) return;
       setState(() => playing = '');

@@ -34,7 +34,9 @@ Future<void> reportPage(BuildContext context, AppStore store) async {
     await WidgetsBinding.instance.endOfFrame;
     if (!context.mounted ||
         route?.isCurrent != true ||
-        !AppLock.instance.canCapture) return;
+        !AppLock.instance.canCapture) {
+      return;
+    }
     try {
       final boundary = reportBoundary.currentContext!.findRenderObject()
           as RenderRepaintBoundary;
@@ -47,7 +49,9 @@ Future<void> reportPage(BuildContext context, AppStore store) async {
     } catch (_) {}
     if (!context.mounted ||
         route?.isCurrent != true ||
-        !AppLock.instance.canCapture) return;
+        !AppLock.instance.canCapture) {
+      return;
+    }
     if (bytes != null) {
       bytes = await editPicture(context, bytes);
       if (bytes == null) return;
@@ -57,11 +61,12 @@ Future<void> reportPage(BuildContext context, AppStore store) async {
               Text('تصویر گرفته نشد. می‌توانید آن را از گالری انتخاب کنید.')));
     }
   }
-  if (context.mounted)
+  if (context.mounted) {
     await Navigator.push(
         context,
         MaterialPageRoute<void>(
             builder: (_) => ErrorReportScreen(store: store, initial: bytes)));
+  }
 }
 
 Future<Uint8List?> editPicture(BuildContext context, Uint8List bytes) async {
@@ -115,8 +120,9 @@ class _EditState extends State<_Editor> {
       cut.dispose();
       final jpg = await CityReportService.native.invokeMethod<Uint8List>(
           'reportJpeg', {'bytes': png!.buffer.asUint8List()});
-      if (jpg == null || jpg.length > CityReportService.maxPhotoBytes)
+      if (jpg == null || jpg.length > CityReportService.maxPhotoBytes) {
         throw const FormatException();
+      }
       if (mounted) Navigator.pop(context, jpg);
     } catch (_) {
       if (mounted) {
