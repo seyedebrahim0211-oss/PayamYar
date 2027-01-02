@@ -115,8 +115,20 @@ object AppUpdater {
                 }
                 val code = connection.responseCode
                 check(allowed(connection.url)) { "فایل به‌روزرسانی از نشانی غیرمجاز هدایت شده است." }
-                if (code == 416 && have > 0) { download.delete(); continue }
+                if (code == 416 && have > 0) {
+                    check(download.delete() && attempt < 3) { "شروع مجدد دانلود ممکن نشد." }
+                    continue
+                }
                 check(code == 200 || code == 206) { "دریافت فایل انجام نشد (کد $code)." }
+                if (code == 206) {
+                    val range = connection.getHeaderField("Content-Range").orEmpty()
+                    if (!range.startsWith("bytes $have-", ignoreCase = true)) {
+                        check((!download.exists() || download.delete()) && attempt < 3) {
+                            "پاسخ سرور برای ادامهٔ دانلود معتبر نیست."
+                        }
+                        continue
+                    }
+                }
                 val append = code == 206 && have > 0
                 if (!append && download.exists()) download.delete()
                 val start = if (append) have else 0L
@@ -145,7 +157,7 @@ object AppUpdater {
                         }
                     }
                 }
-                if (total > 0) check(download.length() == total) { "دریافت فایل کامل نشد؛ دوباره تلاش کنید." }
+                if (total > 0 && download.length() != total) throw java.io.EOFException("Incomplete update")
                 break
             } catch (e: java.io.IOException) {
                 // Network hiccup: retry twice automatically, keeping the partial file.

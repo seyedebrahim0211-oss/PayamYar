@@ -20,6 +20,16 @@ import 'update_service.dart';
 import 'app_settings.dart';
 
 class PendingSend {
+  bool waitForReceipt(String? state, DateTime now) {
+    if (state == 'queued') return true;
+    final age = now.difference(deadline);
+    if (state == null || state == 'unknown' || state == 'pending') {
+      return age < const Duration(minutes: 2);
+    }
+    // A vendor can send a zero result before a definitive receipt arrives.
+    return state == 'send_unconfirmed' && !bulk && age < const Duration(seconds: 15);
+  }
+
   final String id;
   final String to;
   final String body;
@@ -342,14 +352,18 @@ class AppStore extends ChangeNotifier {
 
   // ───────────── updates ─────────────
 
+  Future<ReleaseInfo>? _checkingRelease;
+
   /// Reads the release info published on honarmardomi.ir; quiet unless a newer version exists.
   Future<bool> checkForUpdate({bool manual = false}) async {
     updateCheckFailed = false;
     // Bazaar/Myket editions are updated only by their store (store policy).
     if (!AppChannel.inAppUpdates) return false;
     try {
-      final info = await UpdateService.check();
+      final info = await (_checkingRelease ??= UpdateService.check());
+      if (_closed) return false;
       final previousVersion = update?.version;
+      if (previousVersion != info.version) updateError = null;
       update = info.available && UpdateService.trusted(info.url) ? info : null;
       if (manual || (update != null && update!.version != previousVersion)) {
         updateDismissed = false;
@@ -359,15 +373,26 @@ class AppStore extends ChangeNotifier {
       }
       notifyListeners();
       return update != null;
+    } on FormatException {
+      updateCheckFailed = true;
+      if (manual) onNotice?.call('اطلاعات نسخه معتبر نیست. بعداً دوباره بررسی کنید.');
+      return false;
     } catch (_) {
       updateCheckFailed = true;
       if (manual) onNotice?.call('بررسی به‌روزرسانی ممکن نشد؛ اینترنت را بررسی کنید.');
       return false;
+    } finally {
+      _checkingRelease = null;
     }
   }
 
   /// Downloads the new version inside the app and opens Android's install screen.
-  Future<void> installUpdate() async {
+  Future<void> installUpdate({ReleaseInfo? confirmed}) async {
+    if (!AppChannel.inAppUpdates) return;
+    if (confirmed != null && (confirmed.sha256 != update?.sha256 || confirmed.url != update?.url)) {
+      onNotice?.call('نسخهٔ پیشنهادی تغییر کرد. دوباره نسخه را بررسی کنید.');
+      return;
+    }
     final info = update;
     if (info == null || updateProgress != null) return;
     if (!android) {
@@ -1130,22 +1155,19 @@ class AppStore extends ChangeNotifier {
     _polling = true;
     final now = DateTime.now();
     final due = pendingSends.where((p) => !p.deadline.isAfter(now)).toList();
-    var changed = false;
+    final completed = <PendingSend>{};
     try {
       // One channel read for the whole group keeps inbox and SIM operations responsive.
       for (var i = 0; i < due.length && !_closed; i += 500) {
         final batch = due.skip(i).take(500).toList();
         final states = await SmsBridge.sendStates(batch.map((p) => p.id).toList());
         if (_closed) return;
+        final active = pendingSends.toSet();
         for (final pending in batch) {
+          if (!active.contains(pending)) continue;
           final state = states[pending.id];
-          if (state == 'queued' || (state == 'pending' &&
-              now.difference(pending.deadline) < const Duration(minutes: 2))) {
-            continue;
-          }
-          if(state==null && now.difference(pending.deadline)<const Duration(minutes:2))continue;
-          if (!pendingSends.remove(pending)) continue;
-          changed = true;
+          if (pending.waitForReceipt(state, now)) continue;
+          completed.add(pending);
           if (pending.bulk) continue; // Shown by the queue card and one summary notification.
           if(state==null||['send_unconfirmed','unknown','pending'].contains(state)){
             onNotice?.call('وضعیت ارسال مشخص نیست. پیش از تلاش دوباره، گفتگو را بررسی کنید.');
@@ -1162,7 +1184,8 @@ class AppStore extends ChangeNotifier {
       // Keep durable queue entries visible while the channel reconnects.
     } finally {
       _polling = false;
-      if (!_closed && changed) {
+      if (!_closed && completed.isNotEmpty) {
+        pendingSends.removeWhere(completed.contains);
         notifyListeners();
         _refreshSoon();
       }

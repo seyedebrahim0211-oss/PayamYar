@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BulkQueuePolicyTest {
+    @Test fun ambiguousPartMayBeCorrectedExactlyOnce() {
+        assertTrue(BulkQueuePolicy.acceptCorrection("send_unconfirmed", -1, false))
+        assertEquals("accepted_by_radio",
+            BulkQueuePolicy.sentStatus("send_unconfirmed", -1, 1, 1, 1, ""))
+        assertFalse(BulkQueuePolicy.acceptCorrection("send_unconfirmed", 0, false))
+        assertFalse(BulkQueuePolicy.acceptCorrection("pending", 4, true))
+        assertFalse(BulkQueuePolicy.acceptCorrection("send_failed:x", -1, false))
+        assertFalse(BulkQueuePolicy.acceptCorrection("delivered", 4, false))
+        assertEquals("send_failed:x", BulkQueuePolicy.sentStatus("send_unconfirmed", 4, 1, 0, 1, "x"))
+    }
+
     @Test fun successesContinueWithRadioPacingNotDeliveryWait() {
         repeat(3) {
             assertTrue(BulkQueuePolicy.isAccepted("accepted_by_radio"))

@@ -63,6 +63,11 @@ internal object BulkQueuePolicy {
     fun estimateMs(queued: Int, parts: Int): Long =
         queued.coerceAtLeast(0) * maxOf(3_000L + GAP_MS, parts.coerceIn(1, 255) * PART_INTERVAL_MS)
 
+    // A definitive callback can supersede an ambiguous zero for the same
+    // part. Never count the part twice or downgrade an acknowledged part.
+    fun acceptCorrection(previous: String, code: Int, alreadyAccepted: Boolean) =
+        !alreadyAccepted && code != 0 && (previous == "pending" || previous == "send_unconfirmed")
+
     /**
      * Pure classification of Android's SENT callback across 1..255 SMS parts.
      * -1 is Activity.RESULT_OK; 0 is Activity.RESULT_CANCELED (ambiguous).

@@ -9,6 +9,21 @@ import 'package:payamyar/sms_panel/meli_payamak.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('late send results settle without premature warnings or retries', () {
+    final due = DateTime(2027);
+    final send = PendingSend('id', 'test', 'body', due);
+    final soon = due.add(const Duration(seconds: 3));
+    final later = due.add(const Duration(minutes: 2));
+    for (final state in [null, 'pending', 'unknown', 'send_unconfirmed']) {
+      expect(send.waitForReceipt(state, soon), isTrue);
+      expect(send.waitForReceipt(state, later), isFalse);
+    }
+    for (final state in ['accepted_by_radio', 'delivered', 'send_failed:4', 'delivery_failed']) {
+      expect(send.waitForReceipt(state, soon), isFalse);
+    }
+    expect(send.waitForReceipt('queued', later), isTrue);
+  });
+
   test('missing Keystore PIN never bypasses previously enabled app lock', () async {
     SharedPreferences.setMockInitialValues({'appLock': true, 'secureScreen': true});
     await Vault.remove(AppLock.vaultName);

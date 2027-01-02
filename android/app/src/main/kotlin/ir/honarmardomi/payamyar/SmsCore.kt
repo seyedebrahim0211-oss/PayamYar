@@ -874,7 +874,10 @@ object SmsCore {
             // Bookkeeping only: an error here must never mark an already sent SMS as failed.
             val app = c.applicationContext
             runCatching {
-                groupWorker.schedule(Runnable { runCatching { settleStale(app) } },
+                groupWorker.schedule(Runnable {
+                    // Avoid copying the entire history for every successful send.
+                    if (status(app, id) == "pending") runCatching { settleStale(app) }
+                },
                     BulkQueuePolicy.STALE_ATTEMPT_MS + 1_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
         } catch (e: Exception) {
@@ -917,8 +920,9 @@ object SmsCore {
         val okKey = "ok:$id:$delivered"
         val acks = preferences.getStringSet(ackKey, emptySet())!!.toMutableSet()
         val accepted = preferences.getStringSet(okKey, emptySet())!!.toMutableSet()
-        if (!delivered && !acks.add(partKey)) return
-        if (delivered) acks.add(partKey)
+        val first = acks.add(partKey)
+        if (!delivered && !first &&
+            !BulkQueuePolicy.acceptCorrection(previous, code, partKey in accepted)) return
         if (if (delivered) !deliveryFailure else code == Activity.RESULT_OK) {
             accepted.add(partKey)
         }
@@ -939,7 +943,7 @@ object SmsCore {
             settleLate(preferences, id, next)
             val at = System.currentTimeMillis()
             val edit = preferences.edit()
-            if(next=="accepted_by_radio" && !preferences.contains("sentTime:$id")) edit.putLong("sentTime:$id", at)
+            if (BulkQueuePolicy.isAccepted(next) && !preferences.contains("sentTime:$id")) edit.putLong("sentTime:$id", at)
             if(next=="delivered") edit.putLong("deliveryTime:$id", at)
             edit.apply()
         }
@@ -1139,7 +1143,10 @@ class BootReceiver : BroadcastReceiver() {
 }
 class SendStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val pending = goAsync(); val code = resultCode
+        // goAsync() detaches the receiver's PendingResult. Reading resultCode
+        // on the receiver afterwards turns even RESULT_OK into zero.
+        val pending = goAsync()
+        val code = pending.resultCode
         Thread { try { SmsCore.receipt(context, intent, code) } catch (_: Exception) { } finally { pending.finish() } }.start()
     }
 }
