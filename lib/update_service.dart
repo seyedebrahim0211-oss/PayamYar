@@ -139,7 +139,9 @@ class UpdateService {
       final size = asset['size'];
       if (digest is! String || !digest.startsWith('sha256:') ||
           !validDigest(digest.substring(7)) ||
-          size is! int || size <= 0 || size > 140 * 1024 * 1024) return null;
+          size is! int || size <= 0 || size > 140 * 1024 * 1024) {
+        return null;
+      }
       final newer = compareVersions(version, current) > 0;
       final notes = (data['body'] ?? '').toString().split('\n\n').first;
       return ReleaseInfo(version: version, available: newer,
