@@ -49,11 +49,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     setState(() => checking = false);
     if (!found) {
-      if (!store.updateCheckFailed) store.onNotice?.call('شما آخرین نسخه پیام‌یار را دارید.');
+      if (!store.updateCheckFailed) store.onNotice?.call('نسخهٔ جدیدی برای این نصب در دسترس نیست.');
       return;
     }
-    final info = store.update!;
+    final info = store.update;
+    if (info == null) return;
     final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      scrollable: true,
       title: Text('نسخه جدید ${Jalali.digits(info.version)}'),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(info.notes.isEmpty ? 'نسخه جدید دریافت و نصب شود؟' : info.notes),
@@ -71,7 +73,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
           child: const Text('دریافت و نصب به‌روزرسانی')),
       ]));
-    if (ok == true) await store.installUpdate();
+    if (ok == true && mounted) await store.installUpdate(confirmed: info);
   }
 
   void _open(Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
@@ -344,8 +346,12 @@ class _HeaderCard extends StatelessWidget {
                 : const Icon(Icons.system_update_rounded, size: 18),
             label: Text(store.updateProgress != null
                 ? '${Jalali.digits(((store.updateProgress ?? 0) * 100).round())}٪'
-                : 'بررسی نسخه جدید')),
+                : store.updateError != null ? 'تلاش دوباره' : 'بررسی نسخه جدید')),
         ]),
+        if (AppChannel.inAppUpdates && store.updateError != null)
+          Padding(padding: const EdgeInsets.only(top: 8),
+            child: Text(store.updateError!, style: const TextStyle(color: Colors.white))),
+
       ]),
     );
   }
