@@ -17,11 +17,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
 
 /**
- * Downloads a new PayamYar release from honarmardomi.ir and hands it to Android's installer.
+ * Downloads a new PayamYar release from the site or the official GitHub release and hands it to Android's installer.
  *
  * Security model (defence in depth, Android itself is the final authority):
- *  1. Only HTTPS URLs on honarmardomi.ir (also after redirects).
- *  2. SHA-256 of the served file must equal the value published by the site.
+ *  1. Only HTTPS URLs on approved hosts, checked before each request.
+ *  2. SHA-256 of the served file must equal the value in release metadata.
  *  3. Package name of the downloaded APK must equal the installed package.
  *  4. The APK's signing certificate must be the pinned official PayamYar certificate
  *     AND the certificate of the installed app; legacy preview builds are refused with
@@ -71,8 +71,45 @@ object AppUpdater {
         }
     }
 
-    private fun allowed(url: URL) = url.protocol == "https" && (url.host == HOST || url.host == "www.$HOST") &&
-        (url.port == -1 || url.port == 443) && url.userInfo == null
+    private val githubApk = Regex(
+        """https://github\.com/seyedebrahim0211-oss/PayamYar/releases/download/v([0-9]+\.[0-9]+\.[0-9]+)/PayamYar-\1\.apk"""
+    )
+
+    private fun allowed(url: URL, github: Boolean, redirected: Boolean): Boolean {
+        if (url.protocol != "https" || url.port !in listOf(-1, 443) ||
+            url.userInfo != null || url.ref != null) return false
+        if (!github) return url.host == HOST || url.host == "www.$HOST"
+        return githubApk.matches(url.toExternalForm()) ||
+            (redirected && url.host == "release-assets.githubusercontent.com" &&
+                url.path.startsWith("/github-production-release-asset/"))
+    }
+
+    private fun connect(start: URL, have: Long): HttpURLConnection {
+        val github = start.host == "github.com"
+        var next = start
+        repeat(5) { hop ->
+            check(allowed(next, github, hop > 0)) { "نشانی دریافت فایل معتبر نیست." }
+            val conn = (next.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 30000
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("Accept-Encoding", "identity")
+                if (have > 0) setRequestProperty("Range", "bytes=$have-")
+            }
+            var keep = false
+            try {
+                if (conn.responseCode !in listOf(301, 302, 303, 307, 308)) {
+                    keep = true
+                    return conn
+                }
+                next = URL(next, requireNotNull(conn.getHeaderField("Location")))
+            } finally {
+                if (!keep) conn.disconnect()
+            }
+        }
+        error("تعداد تغییر مسیرهای دانلود بیش از حد مجاز است.")
+    }
 
     /**
      * Blocking; call on a worker thread. Returns the ready-to-install APK file.
@@ -91,7 +128,7 @@ object AppUpdater {
 
     private fun downloadLocked(activity: Activity, url: String, expectedSha256: String, expectedSize: Long,
                                progress: (Int, Long, Long) -> Unit): File {
-        require(allowed(URL(url))) { "نشانی به‌روزرسانی معتبر نیست." }
+        require(allowed(URL(url), URL(url).host == "github.com", false)) { "نشانی به‌روزرسانی معتبر نیست." }
         require(expectedSha256.matches(Regex("[a-fA-F0-9]{64}"))) { "اثر انگشت فایل انتشار نامعتبر است." }
         val sha = expectedSha256.lowercase()
         val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
@@ -105,16 +142,8 @@ object AppUpdater {
             val have = if (download.exists()) download.length() else 0L
             var connection: HttpURLConnection? = null
             try {
-                connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15000
-                    readTimeout = 30000
-                    instanceFollowRedirects = true
-                    useCaches = false
-                    setRequestProperty("Accept-Encoding", "identity")
-                    if (have > 0) setRequestProperty("Range", "bytes=$have-")
-                }
+                connection = connect(URL(url), have)
                 val code = connection.responseCode
-                check(allowed(connection.url)) { "فایل به‌روزرسانی از نشانی غیرمجاز هدایت شده است." }
                 if (code == 416 && have > 0) {
                     check(download.delete() && attempt < 3) { "شروع مجدد دانلود ممکن نشد." }
                     continue
